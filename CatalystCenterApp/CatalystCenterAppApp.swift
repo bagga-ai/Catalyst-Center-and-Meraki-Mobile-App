@@ -8,7 +8,7 @@
 import SwiftUI
 
 @main
-struct CatalystCenterAppApp: App {
+struct CatalystCenterAppCLUSApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()

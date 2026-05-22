@@ -12,21 +12,21 @@
 			containerPortal = 4C6B6E242F533669002B6874 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = 4C6B6E2B2F533669002B6874;
-			remoteInfo = CatalystCenterApp;
+			remoteInfo = CatalystCenterAppCLUS;
 		};
 		4C6B6E442F53366C002B6874 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 4C6B6E242F533669002B6874 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = 4C6B6E2B2F533669002B6874;
-			remoteInfo = CatalystCenterApp;
+			remoteInfo = CatalystCenterAppCLUS;
 		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		4C6B6E2C2F533669002B6874 /* CatalystCenterApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CatalystCenterApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		4C6B6E392F53366C002B6874 /* CatalystCenterAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CatalystCenterAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		4C6B6E432F53366C002B6874 /* CatalystCenterAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CatalystCenterAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4C6B6E2C2F533669002B6874 /* CatalystCenterAppCLUS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CatalystCenterAppCLUS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4C6B6E392F53366C002B6874 /* CatalystCenterAppCLUSTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CatalystCenterAppCLUSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4C6B6E432F53366C002B6874 /* CatalystCenterAppCLUSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CatalystCenterAppCLUSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -85,9 +85,9 @@
 		4C6B6E2D2F533669002B6874 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				4C6B6E2C2F533669002B6874 /* CatalystCenterApp.app */,
-				4C6B6E392F53366C002B6874 /* CatalystCenterAppTests.xctest */,
-				4C6B6E432F53366C002B6874 /* CatalystCenterAppUITests.xctest */,
+				4C6B6E2C2F533669002B6874 /* CatalystCenterAppCLUS.app */,
+				4C6B6E392F53366C002B6874 /* CatalystCenterAppCLUSTests.xctest */,
+				4C6B6E432F53366C002B6874 /* CatalystCenterAppCLUSUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -95,9 +95,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		4C6B6E2B2F533669002B6874 /* CatalystCenterApp */ = {
+		4C6B6E2B2F533669002B6874 /* CatalystCenterAppCLUS */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 4C6B6E4D2F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterApp" */;
+			buildConfigurationList = 4C6B6E4D2F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppCLUS" */;
 			buildPhases = (
 				4C6B6E282F533669002B6874 /* Sources */,
 				4C6B6E292F533669002B6874 /* Frameworks */,
@@ -110,16 +110,16 @@
 			fileSystemSynchronizedGroups = (
 				4C6B6E2E2F533669002B6874 /* CatalystCenterApp */,
 			);
-			name = CatalystCenterApp;
+			name = CatalystCenterAppCLUS;
 			packageProductDependencies = (
 			);
-			productName = CatalystCenterApp;
-			productReference = 4C6B6E2C2F533669002B6874 /* CatalystCenterApp.app */;
+			productName = CatalystCenterAppCLUS;
+			productReference = 4C6B6E2C2F533669002B6874 /* CatalystCenterAppCLUS.app */;
 			productType = "com.apple.product-type.application";
 		};
-		4C6B6E382F53366C002B6874 /* CatalystCenterAppTests */ = {
+		4C6B6E382F53366C002B6874 /* CatalystCenterAppCLUSTests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 4C6B6E502F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppTests" */;
+			buildConfigurationList = 4C6B6E502F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppCLUSTests" */;
 			buildPhases = (
 				4C6B6E352F53366C002B6874 /* Sources */,
 				4C6B6E362F53366C002B6874 /* Frameworks */,
@@ -133,16 +133,16 @@
 			fileSystemSynchronizedGroups = (
 				4C6B6E3C2F53366C002B6874 /* CatalystCenterAppTests */,
 			);
-			name = CatalystCenterAppTests;
+			name = CatalystCenterAppCLUSTests;
 			packageProductDependencies = (
 			);
-			productName = CatalystCenterAppTests;
-			productReference = 4C6B6E392F53366C002B6874 /* CatalystCenterAppTests.xctest */;
+			productName = CatalystCenterAppCLUSTests;
+			productReference = 4C6B6E392F53366C002B6874 /* CatalystCenterAppCLUSTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
-		4C6B6E422F53366C002B6874 /* CatalystCenterAppUITests */ = {
+		4C6B6E422F53366C002B6874 /* CatalystCenterAppCLUSUITests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 4C6B6E532F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppUITests" */;
+			buildConfigurationList = 4C6B6E532F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppCLUSUITests" */;
 			buildPhases = (
 				4C6B6E3F2F53366C002B6874 /* Sources */,
 				4C6B6E402F53366C002B6874 /* Frameworks */,
@@ -156,11 +156,11 @@
 			fileSystemSynchronizedGroups = (
 				4C6B6E462F53366C002B6874 /* CatalystCenterAppUITests */,
 			);
-			name = CatalystCenterAppUITests;
+			name = CatalystCenterAppCLUSUITests;
 			packageProductDependencies = (
 			);
-			productName = CatalystCenterAppUITests;
-			productReference = 4C6B6E432F53366C002B6874 /* CatalystCenterAppUITests.xctest */;
+			productName = CatalystCenterAppCLUSUITests;
+			productReference = 4C6B6E432F53366C002B6874 /* CatalystCenterAppCLUSUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
@@ -186,7 +186,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 4C6B6E272F533669002B6874 /* Build configuration list for PBXProject "CatalystCenterApp" */;
+			buildConfigurationList = 4C6B6E272F533669002B6874 /* Build configuration list for PBXProject "CatalystCenterAppCLUS" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -200,9 +200,9 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				4C6B6E2B2F533669002B6874 /* CatalystCenterApp */,
-				4C6B6E382F53366C002B6874 /* CatalystCenterAppTests */,
-				4C6B6E422F53366C002B6874 /* CatalystCenterAppUITests */,
+				4C6B6E2B2F533669002B6874 /* CatalystCenterAppCLUS */,
+				4C6B6E382F53366C002B6874 /* CatalystCenterAppCLUSTests */,
+				4C6B6E422F53366C002B6874 /* CatalystCenterAppCLUSUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -258,12 +258,12 @@
 /* Begin PBXTargetDependency section */
 		4C6B6E3B2F53366C002B6874 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 4C6B6E2B2F533669002B6874 /* CatalystCenterApp */;
+			target = 4C6B6E2B2F533669002B6874 /* CatalystCenterAppCLUS */;
 			targetProxy = 4C6B6E3A2F53366C002B6874 /* PBXContainerItemProxy */;
 		};
 		4C6B6E452F53366C002B6874 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 4C6B6E2B2F533669002B6874 /* CatalystCenterApp */;
+			target = 4C6B6E2B2F533669002B6874 /* CatalystCenterAppCLUS */;
 			targetProxy = 4C6B6E442F53366C002B6874 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
@@ -395,10 +395,13 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = USD34LT8N5;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads = YES;
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -407,7 +410,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterApp;
+				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppCLUS;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -426,10 +429,13 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = USD34LT8N5;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads = YES;
+				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -438,7 +444,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterApp;
+				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppCLUS;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -459,7 +465,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppCLUSTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -467,7 +473,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CatalystCenterApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CatalystCenterApp";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CatalystCenterAppCLUS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CatalystCenterAppCLUS";
 			};
 			name = Debug;
 		};
@@ -480,7 +486,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppCLUSTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -488,7 +494,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CatalystCenterApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CatalystCenterApp";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CatalystCenterAppCLUS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CatalystCenterAppCLUS";
 			};
 			name = Release;
 		};
@@ -499,7 +505,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppCLUSUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -507,7 +513,7 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = CatalystCenterApp;
+				TEST_TARGET_NAME = CatalystCenterAppCLUS;
 			};
 			name = Debug;
 		};
@@ -518,7 +524,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.bagga.CatalystCenterAppCLUSUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -526,14 +532,14 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = CatalystCenterApp;
+				TEST_TARGET_NAME = CatalystCenterAppCLUS;
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		4C6B6E272F533669002B6874 /* Build configuration list for PBXProject "CatalystCenterApp" */ = {
+		4C6B6E272F533669002B6874 /* Build configuration list for PBXProject "CatalystCenterAppCLUS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4C6B6E4B2F53366C002B6874 /* Debug */,
@@ -542,7 +548,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		4C6B6E4D2F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterApp" */ = {
+		4C6B6E4D2F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppCLUS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4C6B6E4E2F53366C002B6874 /* Debug */,
@@ -551,7 +557,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		4C6B6E502F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppTests" */ = {
+		4C6B6E502F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppCLUSTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4C6B6E512F53366C002B6874 /* Debug */,
@@ -560,7 +566,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		4C6B6E532F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppUITests" */ = {
+		4C6B6E532F53366C002B6874 /* Build configuration list for PBXNativeTarget "CatalystCenterAppCLUSUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4C6B6E542F53366C002B6874 /* Debug */,
