@@ -5,7 +5,7 @@ import Security
 private enum AppConfig {
     // Override in Xcode Scheme -> Run -> Arguments -> Environment Variables.
     static let baseURL = URL(
-        string: ProcessInfo.processInfo.environment["CATALYST_API_BASE_URL"] ?? "https://10.93.141.48:3040"
+        string: ProcessInfo.processInfo.environment["CATALYST_API_BASE_URL"] ?? "https://your-gateway.example.com:3040"
     )!
     static let apiKey: String? = {
         let env = ProcessInfo.processInfo.environment
@@ -14,8 +14,7 @@ private enum AppConfig {
                 return value
             }
         }
-        // Dev fallback for the lab MCP gateway when scheme env vars are not propagated.
-        return "4vLUQ62h6oTvOEFLHnOMq3nc9kIL1QWxCOMje3KUo3U"
+        return nil
     }()
 }
 
@@ -330,7 +329,7 @@ private final class APIClient {
     }
 
     private final class DevelopmentTLSDelegate: NSObject, URLSessionDelegate {
-        private let allowedHost = "10.93.141.48"
+        private let allowedHost = "your-gateway.example.com"
 
         func urlSession(
             _ session: URLSession,

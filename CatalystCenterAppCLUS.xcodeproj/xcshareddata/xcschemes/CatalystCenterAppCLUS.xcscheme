@@ -77,12 +77,12 @@
       <EnvironmentVariables>
          <EnvironmentVariable
             key = "CATALYST_API_BASE_URL"
-            value = "https://10.93.141.48:3040"
+            value = "https://your-gateway.example.com:3040"
             isEnabled = "YES">
          </EnvironmentVariable>
          <EnvironmentVariable
             key = "CATALYST_API_KEY"
-            value = "4vLUQ62h6oTvOEFLHnOMq3nc9kIL1QWxCOMje3KUo3U"
+            value = "replace-with-your-own-api-key"
             isEnabled = "YES">
          </EnvironmentVariable>
       </EnvironmentVariables>
