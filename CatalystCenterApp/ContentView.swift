@@ -60,6 +60,107 @@ private struct MerakiOrganization: Codable, Identifiable, Hashable {
     let enabled: Bool
 }
 
+private struct MerakiOrganizationProfile: Hashable {
+    let id: String
+    let name: String
+    let description: String?
+    let url: String?
+    let region: String?
+    let apiEnabled: Bool
+    let licensingModel: String?
+}
+
+private struct MerakiNetworkRow: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let productTypes: [String]
+    let notes: String?
+}
+
+private struct MerakiDeviceStatusRow: Identifiable, Hashable {
+    var id: String { serial }
+    let name: String
+    let serial: String
+    let mac: String
+    let networkId: String
+    let networkName: String
+    let status: String
+    let productType: String
+    let model: String
+    let lanIp: String?
+    let publicIp: String?
+    let gateway: String?
+    let lastReportedAt: String?
+}
+
+private struct MerakiClientOverview: Hashable {
+    let totalClients: Int
+    let totalUsage: Double?
+    let averageUsage: Double?
+}
+
+private struct MerakiUsageDeviceRow: Identifiable, Hashable {
+    var id: String { serial }
+    let name: String
+    let serial: String
+    let model: String
+    let networkName: String
+    let productType: String
+    let clientCount: Int
+    let usageTotal: Double
+    let usagePercent: Double?
+}
+
+private struct MerakiUplinkRow: Identifiable, Hashable {
+    var id: String { "\(serial)-\(interface)" }
+    let serial: String
+    let model: String
+    let interface: String
+    let status: String
+    let ip: String?
+    let gateway: String?
+    let publicIp: String?
+    let lastReportedAt: String?
+}
+
+private struct MerakiAlertItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let detail: String
+    let severity: String
+    let status: String
+    let timestamp: String
+}
+
+private struct MerakiOrganizationSummary: Hashable {
+    let profile: MerakiOrganizationProfile
+    let networks: [MerakiNetworkRow]
+    let devices: [MerakiDeviceStatusRow]
+    let clientOverview: MerakiClientOverview
+    let topUsageDevices: [MerakiUsageDeviceRow]
+    let uplinks: [MerakiUplinkRow]
+    let alerts: [MerakiAlertItem]
+    let onlineCount: Int
+    let alertingCount: Int
+    let offlineCount: Int
+    let dormantCount: Int
+
+    var networkCount: Int { networks.count }
+    var deviceCount: Int { devices.count }
+    var issueCount: Int { alerts.count }
+    var complianceSignalCount: Int { offlineCount + dormantCount + uplinks.filter { !$0.status.lowercased().contains("active") }.count }
+    var deviceHealthPercent: Double? {
+        guard deviceCount > 0 else { return nil }
+        return round((Double(onlineCount) / Double(deviceCount)) * 100)
+    }
+
+    var deviceTypeCounts: [String: Int] {
+        devices.reduce(into: [:]) { partialResult, device in
+            partialResult[device.productType, default: 0] += 1
+        }
+    }
+}
+
 private struct ClusterSummaryResponse: Codable {
     let cluster: String
     let siteCount: Int?
@@ -298,12 +399,38 @@ private struct MCPInsights {
     let topFindings: [String]
     let recommendedActions: [String]
     let source: String?
+
+    var summaryText: String {
+        let primarySummary = [headline] + topFindings
+        let metricSummary = keyMetrics.map { "\($0.label): \($0.value)" }
+        let preferred = primarySummary.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            ? primarySummary
+            : metricSummary
+        return preferred
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: " ")
+    }
+
+    var recommendationsText: String {
+        recommendedActions
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: " ")
+    }
 }
 
 private enum InsightScope {
     case devices
     case clients
+    case issues
+    case assurance
+    case nonCompliance
+    case vulnerabilities
     case catalystCenter
+    case merakiOrganization
+    case merakiDevices
+    case merakiClients
+    case merakiAlerts
+    case merakiSettings
 }
 
 private final class APIClient {
@@ -418,35 +545,88 @@ private final class APIClient {
         )
     }
 
-    func fetchClusterSummary(_ clusterName: String) async throws -> ClusterSummaryResponse {
-        async let sitesPayload = try? query(.site, clusterName: clusterName)
-        async let devicesPayload = try? query(.networkDevice, clusterName: clusterName)
-        async let siteHealthPayload = try? query(.siteHealth, clusterName: clusterName)
-        async let issuesPayload = try? query(.issues, clusterName: clusterName)
-        async let clientsPayload = try? query(.clientHealth, clusterName: clusterName)
-        async let compliancePayload = try? query(.compliance, clusterName: clusterName)
-        async let complianceDetailPayload = try? query(.complianceDetail, clusterName: clusterName)
-        async let deviceHealthPayload = try? query(.deviceHealth, clusterName: clusterName)
-
-        let devices = extractDevices(from: await devicesPayload)
-        let issues = extractIssues(from: await issuesPayload)
-        let complianceItems = extractComplianceItems(from: await compliancePayload)
-        let vulnerabilityItems = extractVulnerabilityItems(from: await complianceDetailPayload)
-
-        return ClusterSummaryResponse(
-            cluster: clusterName,
-            siteCount: extractBestCount(from: await sitesPayload),
-            deviceCount: devices.isEmpty ? nil : devices.count,
-            deviceBreakdown: buildDeviceBreakdown(from: devices),
-            networkSummary: buildNetworkSummary(from: await siteHealthPayload),
-            nonComplianceCount: extractNonComplianceCount(from: complianceItems),
-            vulnerabilityCount: vulnerabilityItems.isEmpty ? nil : vulnerabilityItems.count,
-            issueCounts: buildIssueCounts(from: issues),
-            assuranceSummary: buildAssuranceSummary(
-                deviceHealthPayload: await deviceHealthPayload,
-                clientsPayload: await clientsPayload
-            )
+    func fetchMerakiSummary(for organization: MerakiOrganization) async throws -> MerakiOrganizationSummary {
+        let organizationPayload = try await merakiQuery(apiEndpoint: "/organizations", organizationName: organization.name, includeRaw: true)
+        let profile = extractMerakiOrganizationProfile(
+            from: organizationPayload,
+            organizationName: organization.name,
+            fallbackDescription: organization.description,
+            enabled: organization.enabled
+        ) ?? MerakiOrganizationProfile(
+            id: organization.name,
+            name: organization.name,
+            description: organization.description,
+            url: nil,
+            region: nil,
+            apiEnabled: organization.enabled,
+            licensingModel: nil
         )
+
+        let orgID = profile.id
+        async let networksPayload = merakiQuery(apiEndpoint: "/organizations/\(orgID)/networks", organizationName: organization.name, includeRaw: true)
+        async let deviceStatusesPayload = merakiQuery(apiEndpoint: "/organizations/\(orgID)/devices/statuses", organizationName: organization.name, includeRaw: true)
+        async let deviceOverviewPayload = merakiQuery(apiEndpoint: "/organizations/\(orgID)/devices/statuses/overview", organizationName: organization.name, includeRaw: true)
+        async let clientsOverviewPayload = merakiQuery(apiEndpoint: "/organizations/\(orgID)/clients/overview", organizationName: organization.name, includeRaw: true)
+        async let topUsagePayload = merakiQuery(apiEndpoint: "/organizations/\(orgID)/summary/top/devices/byUsage", organizationName: organization.name, includeRaw: true)
+        async let uplinkPayload = merakiQuery(apiEndpoint: "/organizations/\(orgID)/appliance/uplink/statuses", organizationName: organization.name, includeRaw: true)
+
+        let networks = extractMerakiNetworks(from: try await networksPayload)
+        let devices = extractMerakiDeviceStatuses(from: try await deviceStatusesPayload, networks: networks)
+        let statusCounts = extractMerakiStatusCounts(from: try await deviceOverviewPayload, fallbackDevices: devices)
+        let clientOverview = extractMerakiClientOverview(from: try await clientsOverviewPayload)
+        let topUsageDevices = extractMerakiTopUsageDevices(from: try await topUsagePayload)
+        let uplinks = extractMerakiUplinks(from: try await uplinkPayload)
+        let alerts = buildMerakiAlerts(devices: devices, uplinks: uplinks)
+
+        return MerakiOrganizationSummary(
+            profile: profile,
+            networks: networks,
+            devices: devices,
+            clientOverview: clientOverview,
+            topUsageDevices: topUsageDevices,
+            uplinks: uplinks,
+            alerts: alerts,
+            onlineCount: statusCounts.online,
+            alertingCount: statusCounts.alerting,
+            offlineCount: statusCounts.offline,
+            dormantCount: statusCounts.dormant
+        )
+    }
+
+    func fetchClusterSummary(_ clusterName: String) async throws -> ClusterSummaryResponse {
+        let encodedCluster = clusterName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? clusterName
+        do {
+            return try await getDecodable(path: "clusters/\(encodedCluster)/summary")
+        } catch {
+            async let sitesPayload = try? query(.site, clusterName: clusterName)
+            async let devicesPayload = try? query(.networkDevice, clusterName: clusterName)
+            async let siteHealthPayload = try? query(.siteHealth, clusterName: clusterName)
+            async let issuesPayload = try? query(.issues, clusterName: clusterName)
+            async let clientsPayload = try? query(.clientHealth, clusterName: clusterName)
+            async let compliancePayload = try? query(.compliance, clusterName: clusterName, includeInsights: true, includeRaw: true)
+            async let complianceDetailPayload = try? query(.complianceDetail, clusterName: clusterName, includeInsights: true, includeRaw: true)
+            async let deviceHealthPayload = try? query(.deviceHealth, clusterName: clusterName)
+
+            let devices = extractDevices(from: await devicesPayload)
+            let issues = extractIssues(from: await issuesPayload)
+            let complianceItems = extractComplianceItems(from: await compliancePayload)
+            let vulnerabilityItems = extractVulnerabilityItems(from: await complianceDetailPayload)
+
+            return ClusterSummaryResponse(
+                cluster: clusterName,
+                siteCount: extractBestCount(from: await sitesPayload),
+                deviceCount: devices.isEmpty ? nil : devices.count,
+                deviceBreakdown: buildDeviceBreakdown(from: devices),
+                networkSummary: buildNetworkSummary(from: await siteHealthPayload),
+                nonComplianceCount: extractNonComplianceCount(from: complianceItems),
+                vulnerabilityCount: vulnerabilityItems.isEmpty ? nil : vulnerabilityItems.count,
+                issueCounts: buildIssueCounts(from: issues),
+                assuranceSummary: buildAssuranceSummary(
+                    deviceHealthPayload: await deviceHealthPayload,
+                    clientsPayload: await clientsPayload
+                )
+            )
+        }
     }
 
     func fetchOverviewSection(clusterName: String) async throws -> ClusterSummaryResponse {
@@ -521,32 +701,146 @@ private final class APIClient {
     }
 
     func fetchNonCompliance(clusterName: String) async throws -> NonComplianceResponse {
-        let payload = try await query(.compliance, clusterName: clusterName)
-        let items = extractNonComplianceItems(from: payload)
-        return NonComplianceResponse(cluster: clusterName, count: items.count, items: items)
+        let encodedCluster = clusterName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? clusterName
+        do {
+            return try await getDecodable(path: "clusters/\(encodedCluster)/non-compliance")
+        } catch {
+            async let devicesPayload = query(.networkDevice, clusterName: clusterName, includeInsights: false)
+            async let compliancePayload = query(.compliance, clusterName: clusterName, includeInsights: true, includeRaw: true)
+            async let complianceDetailPayload = query(.complianceDetail, clusterName: clusterName, includeInsights: true, includeRaw: true)
+
+            let deviceLookup = buildManagedDeviceLookup(from: try await devicesPayload)
+            let complianceItems = extractComplianceItems(from: try await compliancePayload)
+            let complianceDetailItems = extractComplianceItems(from: try await complianceDetailPayload)
+
+            var reasonsByUUID: [String: [String]] = [:]
+            var statesByUUID: [String: [String]] = [:]
+            for item in complianceDetailItems {
+                let uuid = firstString(in: item, keys: ["deviceUuid", "uuid", "id"]) ?? ""
+                guard !uuid.isEmpty else { continue }
+                let status = firstString(in: item, keys: ["status", "complianceStatus"])?.uppercased() ?? ""
+                guard status.contains("NON_COMPLIANT") || status.contains("WARNING") else { continue }
+
+                let reason = firstString(in: item, keys: ["complianceType", "type"]) ?? "Policy mismatch"
+                if !reasonsByUUID[uuid, default: []].contains(reason) {
+                    reasonsByUUID[uuid, default: []].append(reason)
+                }
+
+                if let state = firstString(in: item, keys: ["state"]), !statesByUUID[uuid, default: []].contains(state) {
+                    statesByUUID[uuid, default: []].append(state)
+                }
+            }
+
+            let items = complianceItems.compactMap { dict -> NonComplianceItem? in
+                let status = firstString(in: dict, keys: ["complianceStatus", "status"])?.uppercased() ?? ""
+                guard status == "NON_COMPLIANT" || status == "COMPLIANT_WARNING" else { return nil }
+
+                let uuid = firstString(in: dict, keys: ["deviceUuid", "uuid", "id"]) ?? UUID().uuidString
+                let device = deviceLookup[uuid]
+                return NonComplianceItem(
+                    deviceUuid: uuid,
+                    hostname: device?.hostname ?? "Device \(uuid.prefix(8))",
+                    ip: device?.ip ?? "-",
+                    version: device?.version ?? "-",
+                    mac: device?.mac ?? "-",
+                    serial: device?.serial ?? "-",
+                    platform: device?.platform ?? "-",
+                    complianceStatus: status,
+                    reasons: (reasonsByUUID[uuid] ?? []).ifEmpty(["Policy mismatch"]),
+                    state: statesByUUID[uuid]?.joined(separator: ", ") ?? "UNKNOWN",
+                    lastUpdateTime: int64Value(firstNumber(in: dict, keys: ["lastUpdateTime", "updatedAt", "timestamp"]))
+                )
+            }
+            .sorted { $0.hostname.localizedCaseInsensitiveCompare($1.hostname) == .orderedAscending }
+
+            return NonComplianceResponse(cluster: clusterName, count: items.count, items: items)
+        }
     }
 
     func fetchVulnerabilities(clusterName: String) async throws -> VulnerabilitiesResponse {
-        let payload = try await query(.complianceDetail, clusterName: clusterName)
-        let items = extractVulnerabilityItems(from: payload)
-        return VulnerabilitiesResponse(cluster: clusterName, count: items.count, items: items)
+        let encodedCluster = clusterName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? clusterName
+        do {
+            return try await getDecodable(path: "clusters/\(encodedCluster)/vulnerabilities")
+        } catch {
+            async let devicesPayload = query(.networkDevice, clusterName: clusterName, includeInsights: false)
+            async let complianceDetailPayload = query(.complianceDetail, clusterName: clusterName, includeInsights: true, includeRaw: true)
+
+            let deviceLookup = buildManagedDeviceLookup(from: try await devicesPayload)
+            let items = extractComplianceItems(from: try await complianceDetailPayload)
+                .compactMap { dict -> VulnerabilityItem? in
+                    let type = firstString(in: dict, keys: ["complianceType", "type"])?.uppercased() ?? ""
+                    let status = firstString(in: dict, keys: ["status", "complianceStatus"])?.uppercased() ?? ""
+                    guard type == "PSIRT", status == "NON_COMPLIANT" || status == "COMPLIANT_WARNING" else { return nil }
+
+                    let uuid = firstString(in: dict, keys: ["deviceUuid", "uuid", "id"]) ?? UUID().uuidString
+                    let device = deviceLookup[uuid]
+                    return VulnerabilityItem(
+                        deviceUuid: uuid,
+                        hostname: device?.hostname ?? "Device \(uuid.prefix(8))",
+                        ip: device?.ip ?? "-",
+                        version: device?.version ?? "-",
+                        mac: device?.mac ?? "-",
+                        serial: device?.serial ?? "-",
+                        platform: device?.platform ?? "-",
+                        title: firstString(in: dict, keys: ["title", "name"]) ?? "PSIRT vulnerability",
+                        severity: status.replacingOccurrences(of: "_", with: " "),
+                        state: firstString(in: dict, keys: ["state", "status"]) ?? "UNKNOWN",
+                        remediationSupported: boolValue(in: dict, keys: ["remediationSupported"]) ?? false,
+                        lastUpdateTime: int64Value(firstNumber(in: dict, keys: ["lastUpdateTime", "updatedAt", "timestamp"]))
+                    )
+                }
+                .sorted { $0.hostname.localizedCaseInsensitiveCompare($1.hostname) == .orderedAscending }
+
+            return VulnerabilitiesResponse(cluster: clusterName, count: items.count, items: items)
+        }
     }
 
-    func fetchInsights(scope: InsightScope, clusterName: String? = nil) async throws -> MCPInsights? {
+    func fetchInsights(
+        scope: InsightScope,
+        clusterName: String? = nil,
+        organizationName: String? = nil
+    ) async throws -> MCPInsights? {
         let targetCluster = clusterName ?? "all"
 
         switch scope {
         case .devices:
-            let payload = try await query(.networkDevice, clusterName: targetCluster)
-            return extractInsights(from: payload)
+            return try await fetchGatewayInsights(endpoint: .networkDevice, clusterName: targetCluster)
         case .clients:
-            let payload = try await query(.clientHealth, clusterName: targetCluster)
-            return extractInsights(from: payload)
+            return try await fetchGatewayInsights(endpoint: .clientHealth, clusterName: targetCluster)
+        case .issues:
+            return try await fetchGatewayInsights(endpoint: .issues, clusterName: targetCluster)
+        case .assurance:
+            async let deviceHealthInsights = fetchGatewayInsights(endpoint: .deviceHealth, clusterName: targetCluster)
+            async let clientHealthInsights = fetchGatewayInsights(endpoint: .clientHealth, clusterName: targetCluster)
+            let merged = mergeInsights(
+                [try await deviceHealthInsights, try await clientHealthInsights],
+                defaultHeadline: "Gateway assurance insights.",
+                source: "gateway-assurance"
+            )
+            return merged
+        case .nonCompliance:
+            return try await fetchGatewayInsights(endpoint: .compliance, clusterName: targetCluster)
+        case .vulnerabilities:
+            return try await fetchGatewayInsights(endpoint: .complianceDetail, clusterName: targetCluster)
         case .catalystCenter:
             async let issuesPayload = try query(.issues, clusterName: targetCluster)
             async let vulnerabilitiesPayload = try query(.complianceDetail, clusterName: targetCluster)
             async let deviceHealthPayload = try query(.deviceHealth, clusterName: targetCluster)
             async let clientHealthPayload = try query(.clientHealth, clusterName: targetCluster)
+
+            let gatewayMergedInsights = mergeInsights(
+                [
+                    extractInsights(from: try await issuesPayload),
+                    extractInsights(from: try await vulnerabilitiesPayload),
+                    extractInsights(from: try await deviceHealthPayload),
+                    extractInsights(from: try await clientHealthPayload),
+                ],
+                defaultHeadline: "Gateway insights across issues, vulnerabilities, and assurance.",
+                source: "gateway-summary"
+            )
+            if gatewayMergedInsights != nil {
+                return gatewayMergedInsights
+            }
 
             let issues = extractIssues(from: try await issuesPayload)
             let vulnerabilities = extractVulnerabilityItems(from: try await vulnerabilitiesPayload)
@@ -607,6 +901,167 @@ private final class APIClient {
                 recommendedActions: actions,
                 source: "local-summary"
             )
+        case .merakiOrganization, .merakiDevices, .merakiClients, .merakiAlerts, .merakiSettings:
+            guard let organizationName, !organizationName.isEmpty else { return nil }
+            let organization = MerakiOrganization(name: organizationName, description: nil, enabled: true)
+            let summary = try await fetchMerakiSummary(for: organization)
+            return buildMerakiInsights(scope: scope, organizationName: organizationName, summary: summary)
+        }
+    }
+
+    private func buildMerakiInsights(
+        scope: InsightScope,
+        organizationName: String,
+        summary: MerakiOrganizationSummary
+    ) -> MCPInsights {
+        switch scope {
+        case .merakiOrganization:
+            let metrics = [
+                MCPInsightMetric(id: "networks", label: "Networks", value: "\(summary.networkCount)"),
+                MCPInsightMetric(id: "devices", label: "Devices", value: "\(summary.deviceCount)"),
+                MCPInsightMetric(id: "clients", label: "Clients", value: "\(summary.clientOverview.totalClients)"),
+                MCPInsightMetric(id: "alerts", label: "Alerts", value: "\(summary.issueCount)"),
+                MCPInsightMetric(id: "device_health", label: "Device Health", value: percentageText(summary.deviceHealthPercent)),
+            ]
+
+            var findings: [String] = []
+            if summary.issueCount > 0 {
+                findings.append("\(summary.issueCount) active Meraki alert(s) are affecting devices or uplinks in \(organizationName).")
+            }
+            if summary.complianceSignalCount > 0 {
+                findings.append("\(summary.complianceSignalCount) assurance signal(s) show offline, dormant, or degraded connectivity.")
+            }
+            if summary.clientOverview.totalClients > 0 {
+                findings.append("\(summary.clientOverview.totalClients) client(s) are currently represented in the organization overview.")
+            }
+            if findings.isEmpty {
+                findings.append("\(organizationName) is reporting healthy Meraki summary signals right now.")
+            }
+
+            var actions: [String] = []
+            if summary.issueCount > 0 {
+                actions.append("Open the Alerts tab first to isolate devices or uplinks that are not healthy.")
+            }
+            if summary.complianceSignalCount > 0 {
+                actions.append("Review offline and dormant devices, then confirm uplink health in the Settings tab.")
+            }
+            if let topDevice = summary.topUsageDevices.first {
+                actions.append("Check \(topDevice.name) in the Clients tab because it is currently carrying the highest observed usage.")
+            }
+            if actions.isEmpty {
+                actions.append("Continue monitoring device, client, and uplink trends for the organization.")
+            }
+
+            return MCPInsights(
+                headline: "Meraki organization summary for \(organizationName).",
+                keyMetrics: metrics,
+                topFindings: findings,
+                recommendedActions: actions,
+                source: "meraki-summary"
+            )
+        case .merakiDevices:
+            let offlineDevices = summary.devices.filter { ["offline", "alerting", "dormant"].contains($0.status.lowercased()) }
+            let metrics = [
+                MCPInsightMetric(id: "devices", label: "Devices", value: "\(summary.deviceCount)"),
+                MCPInsightMetric(id: "online", label: "Online", value: "\(summary.onlineCount)"),
+                MCPInsightMetric(id: "attention", label: "Needs Attention", value: "\(offlineDevices.count)"),
+                MCPInsightMetric(id: "device_health", label: "Device Health", value: percentageText(summary.deviceHealthPercent)),
+            ]
+            let findings = offlineDevices.prefix(3).map {
+                "\($0.name) is \($0.status.lowercased()) in \($0.networkName)."
+            }.ifEmpty(["Most Meraki devices in \(organizationName) are currently online."])
+            let actions = offlineDevices.isEmpty
+                ? ["Continue watching device availability and uplink status for early signal changes."]
+                : ["Investigate the affected devices first, starting with offline hardware and any shared network segments."]
+
+            return MCPInsights(
+                headline: "Meraki device availability for \(organizationName).",
+                keyMetrics: metrics,
+                topFindings: findings,
+                recommendedActions: actions,
+                source: "meraki-devices"
+            )
+        case .merakiClients:
+            let metrics = [
+                MCPInsightMetric(id: "clients", label: "Clients", value: "\(summary.clientOverview.totalClients)"),
+                MCPInsightMetric(id: "total_usage", label: "Total Usage", value: formatMerakiUsage(summary.clientOverview.totalUsage ?? 0)),
+                MCPInsightMetric(id: "average_usage", label: "Average Usage", value: formatMerakiUsage(summary.clientOverview.averageUsage ?? 0)),
+                MCPInsightMetric(id: "top_devices", label: "Top Usage Devices", value: "\(summary.topUsageDevices.count)"),
+            ]
+            var findings = summary.topUsageDevices.prefix(3).map {
+                "\($0.name) is one of the busiest devices with \(formatMerakiUsage($0.usageTotal)) across \($0.clientCount) clients."
+            }
+            if findings.isEmpty {
+                findings.append("Client overview data is available, but no high-usage device hotspots were returned.")
+            }
+            let actions = summary.topUsageDevices.isEmpty
+                ? ["Continue monitoring client load and usage totals as more activity arrives."]
+                : ["Inspect the busiest devices first to confirm capacity, coverage, and expected client distribution."]
+
+            return MCPInsights(
+                headline: "Meraki client activity for \(organizationName).",
+                keyMetrics: metrics,
+                topFindings: findings,
+                recommendedActions: actions,
+                source: "meraki-clients"
+            )
+        case .merakiAlerts:
+            let metrics = [
+                MCPInsightMetric(id: "alerts", label: "Alerts", value: "\(summary.issueCount)"),
+                MCPInsightMetric(id: "offline", label: "Offline", value: "\(summary.offlineCount)"),
+                MCPInsightMetric(id: "alerting", label: "Alerting", value: "\(summary.alertingCount)"),
+                MCPInsightMetric(id: "uplinks", label: "Uplink Signals", value: "\(summary.uplinks.filter { !$0.status.lowercased().contains("active") }.count)"),
+            ]
+            let findings = summary.alerts.prefix(3).map {
+                "\($0.title) is currently marked \($0.status.lowercased())."
+            }.ifEmpty(["No active Meraki alerts are currently reported for \(organizationName)."])
+            let actions = summary.alerts.isEmpty
+                ? ["Keep monitoring alerts for newly degraded devices or uplinks."]
+                : ["Work through the active alerts from highest-impact device and uplink conditions to lowest."]
+
+            return MCPInsights(
+                headline: "Meraki alert posture for \(organizationName).",
+                keyMetrics: metrics,
+                topFindings: findings,
+                recommendedActions: actions,
+                source: "meraki-alerts"
+            )
+        case .merakiSettings:
+            let metrics = [
+                MCPInsightMetric(id: "api_access", label: "API Access", value: summary.profile.apiEnabled ? "Enabled" : "Disabled"),
+                MCPInsightMetric(id: "networks", label: "Networks", value: "\(summary.networkCount)"),
+                MCPInsightMetric(id: "uplinks", label: "Uplinks", value: "\(summary.uplinks.count)"),
+                MCPInsightMetric(id: "region", label: "Region", value: summary.profile.region ?? "-"),
+            ]
+            var findings: [String] = []
+            if let region = summary.profile.region, !region.isEmpty {
+                findings.append("\(organizationName) is mapped to \(region).")
+            }
+            if !summary.uplinks.isEmpty {
+                findings.append("\(summary.uplinks.count) uplink record(s) are available for WAN visibility.")
+            }
+            if findings.isEmpty {
+                findings.append("Organization profile and network metadata are available for \(organizationName).")
+            }
+            let actions = [
+                "Use the Settings tab to validate organization metadata, network coverage, and uplink reporting.",
+            ]
+
+            return MCPInsights(
+                headline: "Meraki organization metadata for \(organizationName).",
+                keyMetrics: metrics,
+                topFindings: findings,
+                recommendedActions: actions,
+                source: "meraki-settings"
+            )
+        default:
+            return MCPInsights(
+                headline: "Meraki insights for \(organizationName).",
+                keyMetrics: [],
+                topFindings: [],
+                recommendedActions: ["Continue monitoring the organization for changes."],
+                source: "meraki"
+            )
         }
     }
 
@@ -640,11 +1095,95 @@ private final class APIClient {
         )
     }
 
+    private func fetchGatewayInsights(endpoint: APIEndpoint, clusterName: String) async throws -> MCPInsights? {
+        let payload = try await query(endpoint, clusterName: clusterName)
+        return extractInsights(from: payload)
+    }
+
+    private func mergeInsights(_ insights: [MCPInsights?], defaultHeadline: String, source: String) -> MCPInsights? {
+        let available = insights.compactMap { $0 }
+        guard !available.isEmpty else { return nil }
+
+        var seenFindings = Set<String>()
+        var mergedFindings: [String] = []
+        for insight in available {
+            for finding in insight.topFindings {
+                let trimmed = finding.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if seenFindings.insert(trimmed).inserted {
+                    mergedFindings.append(trimmed)
+                }
+            }
+        }
+
+        var seenActions = Set<String>()
+        var mergedActions: [String] = []
+        for insight in available {
+            for action in insight.recommendedActions {
+                let trimmed = action.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if seenActions.insert(trimmed).inserted {
+                    mergedActions.append(trimmed)
+                }
+            }
+        }
+
+        let mergedMetrics = available
+            .flatMap(\.keyMetrics)
+            .reduce(into: [String: MCPInsightMetric]()) { partialResult, metric in
+                partialResult[metric.id] = metric
+            }
+            .values
+            .sorted { $0.label < $1.label }
+
+        let headline = available
+            .map(\.headline)
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? defaultHeadline
+
+        return MCPInsights(
+            headline: headline,
+            keyMetrics: mergedMetrics,
+            topFindings: mergedFindings,
+            recommendedActions: mergedActions,
+            source: available.compactMap(\.source).first ?? source
+        )
+    }
+
     private func getJSON(path: String) async throws -> Any {
         let req = try request(path: path)
         let (data, response) = try await session.data(for: req)
         try validate(response: response, data: data)
         return try JSONSerialization.jsonObject(with: data)
+    }
+
+    private func getDecodable<T: Decodable>(path: String) async throws -> T {
+        let req = try request(path: path)
+        let (data, response) = try await session.data(for: req)
+        try validate(response: response, data: data)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func merakiQuery(
+        apiEndpoint: String,
+        organizationName: String,
+        includeInsights: Bool = false,
+        includeRaw: Bool = false
+    ) async throws -> Any {
+        let body: JSONDictionary = [
+            "channel": "mobile",
+            "source": "meraki",
+            "scope": [
+                "meraki_organization": organizationName
+            ],
+            "api_endpoint": apiEndpoint,
+            "include_raw": includeRaw,
+            "include_insights": includeInsights,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let req = try request(path: "api/v1/query", method: "POST", body: data)
+        let (responseData, response) = try await session.data(for: req)
+        try validate(response: response, data: responseData)
+        return try JSONSerialization.jsonObject(with: responseData)
     }
 
     private func query(
@@ -688,6 +1227,36 @@ private final class APIClient {
     }
 
     private func extractClusterDescriptors(from payload: Any) -> [ClusterDescriptor] {
+        if
+            let root = payload as? JSONDictionary,
+            let platforms = root["platforms"] as? JSONDictionary,
+            let catalyst = platforms["catalyst"] as? JSONDictionary,
+            let clusters = catalyst["clusters"] as? [Any]
+        {
+            let parsed = clusters.compactMap { item -> ClusterDescriptor? in
+                guard let dict = item as? JSONDictionary else { return nil }
+                guard let name = firstString(in: dict, keys: ["name"]) else { return nil }
+                let host = firstString(in: dict, keys: ["host", "hostname", "ip", "base_url", "server"])
+                let version = firstString(in: dict, keys: ["version", "cluster_version", "release"])
+                let clusterType = firstString(in: dict, keys: ["cluster_type", "topology", "node_type", "type"])
+                let healthy = boolValue(in: dict, keys: ["healthy", "connected", "reachable", "enabled"])
+                    ?? !(firstString(in: dict, keys: ["status", "state"])?.lowercased().contains("down") ?? false)
+
+                return ClusterDescriptor(
+                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    host: host,
+                    version: version,
+                    clusterType: clusterType,
+                    healthy: healthy
+                )
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+            if !parsed.isEmpty {
+                return parsed
+            }
+        }
+
         var descriptorsByName: [String: ClusterDescriptor] = [:]
 
         func addDescriptor(name: String, data: JSONDictionary?) {
@@ -697,12 +1266,18 @@ private final class APIClient {
             if ["catalyst", "clusters", "platforms", "sources", "mobile"].contains(lower) {
                 return
             }
+            guard
+                let data,
+                firstString(in: data, keys: ["host", "hostname", "ip", "base_url", "server"]) != nil
+            else {
+                return
+            }
 
-            let host = data.flatMap { firstString(in: $0, keys: ["host", "hostname", "ip", "url", "base_url", "server"]) }
-            let version = data.flatMap { firstString(in: $0, keys: ["version", "cluster_version", "release"]) }
-            let clusterType = data.flatMap { firstString(in: $0, keys: ["cluster_type", "topology", "node_type", "type"]) }
-            let healthy = data.flatMap { boolValue(in: $0, keys: ["healthy", "connected", "reachable", "enabled"]) }
-                ?? !(firstString(in: data ?? [:], keys: ["status", "state"])?.lowercased().contains("down") ?? false)
+            let host = firstString(in: data, keys: ["host", "hostname", "ip", "url", "base_url", "server"])
+            let version = firstString(in: data, keys: ["version", "cluster_version", "release"])
+            let clusterType = firstString(in: data, keys: ["cluster_type", "topology", "node_type", "type"])
+            let healthy = boolValue(in: data, keys: ["healthy", "connected", "reachable", "enabled"])
+                ?? !(firstString(in: data, keys: ["status", "state"])?.lowercased().contains("down") ?? false)
 
             descriptorsByName[cleaned] = ClusterDescriptor(
                 name: cleaned,
@@ -720,12 +1295,12 @@ private final class APIClient {
     private func extractInsights(from payload: Any?) -> MCPInsights? {
         guard
             let root = payload as? JSONDictionary,
-            let insightDict = root["insights"] as? JSONDictionary,
-            let headline = firstString(in: insightDict, keys: ["headline"])
+            let insightDict = root["insights"] as? JSONDictionary
         else {
             return nil
         }
 
+        let headline = firstString(in: insightDict, keys: ["headline", "summary", "ai_summary", "analysis"])
         let metricsDict = insightDict["key_metrics"] as? JSONDictionary ?? [:]
         let metrics = metricsDict
             .map { key, value in
@@ -737,11 +1312,15 @@ private final class APIClient {
             }
             .sorted { $0.label < $1.label }
 
-        let topFindings = compactStrings(in: insightDict, keys: ["top_findings"])
-        let recommendedActions = compactStrings(in: insightDict, keys: ["recommended_actions"])
+        let topFindings = compactStrings(in: insightDict, keys: ["top_findings", "findings", "summary_points", "summary"])
+        let recommendedActions = compactStrings(in: insightDict, keys: ["recommended_actions", "recommendations", "actions", "next_steps"])
+
+        guard headline != nil || !metrics.isEmpty || !topFindings.isEmpty || !recommendedActions.isEmpty else {
+            return nil
+        }
 
         return MCPInsights(
-            headline: headline,
+            headline: headline ?? "Gateway AI insights",
             keyMetrics: metrics,
             topFindings: topFindings,
             recommendedActions: recommendedActions,
@@ -769,6 +1348,179 @@ private final class APIClient {
             )
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func extractMerakiOrganizationProfile(
+        from payload: Any?,
+        organizationName: String,
+        fallbackDescription: String?,
+        enabled: Bool
+    ) -> MerakiOrganizationProfile? {
+        let matching = (extractRecords(from: payload) ?? []).first {
+            firstString(in: $0, keys: ["name"]) == organizationName
+        }
+        guard let matching else { return nil }
+
+        let regionDict = (matching["cloud"] as? JSONDictionary)?["region"] as? JSONDictionary ?? [:]
+        let regionName = firstString(in: regionDict, keys: ["name"])
+        let hostName = firstString(in: regionDict["host"] as? JSONDictionary ?? [:], keys: ["name"])
+        let region = [regionName, hostName].compactMap { $0 }.joined(separator: " / ")
+
+        return MerakiOrganizationProfile(
+            id: firstString(in: matching, keys: ["id"]) ?? organizationName,
+            name: firstString(in: matching, keys: ["name"]) ?? organizationName,
+            description: fallbackDescription,
+            url: firstString(in: matching, keys: ["url"]),
+            region: region.isEmpty ? nil : region,
+            apiEnabled: boolValue(in: matching["api"] as? JSONDictionary ?? [:], keys: ["enabled"]) ?? enabled,
+            licensingModel: firstString(in: matching["licensing"] as? JSONDictionary ?? [:], keys: ["model"])
+        )
+    }
+
+    private func extractMerakiNetworks(from payload: Any?) -> [MerakiNetworkRow] {
+        (extractRecords(from: payload) ?? []).compactMap { dict in
+            guard let id = firstString(in: dict, keys: ["id"]) else { return nil }
+            return MerakiNetworkRow(
+                id: id,
+                name: firstString(in: dict, keys: ["name"]) ?? id,
+                productTypes: (dict["productTypes"] as? [String]) ?? [],
+                notes: firstString(in: dict, keys: ["notes"])
+            )
+        }
+    }
+
+    private func extractMerakiDeviceStatuses(from payload: Any?, networks: [MerakiNetworkRow]) -> [MerakiDeviceStatusRow] {
+        let networkLookup = Dictionary(uniqueKeysWithValues: networks.map { ($0.id, $0.name) })
+        return (extractRecords(from: payload) ?? []).compactMap { dict in
+            guard let serial = firstString(in: dict, keys: ["serial"]) else { return nil }
+            let networkId = firstString(in: dict, keys: ["networkId"]) ??
+                firstString(in: dict["network"] as? JSONDictionary ?? [:], keys: ["id"]) ?? "-"
+            let resolvedName = firstString(in: dict, keys: ["name"])
+            return MerakiDeviceStatusRow(
+                name: (resolvedName?.isEmpty == false ? resolvedName : nil) ?? "Device \(serial)",
+                serial: serial,
+                mac: firstString(in: dict, keys: ["mac"]) ?? "-",
+                networkId: networkId,
+                networkName: networkLookup[networkId] ?? firstString(in: dict["network"] as? JSONDictionary ?? [:], keys: ["name"]) ?? "Unknown network",
+                status: firstString(in: dict, keys: ["status"]) ?? "unknown",
+                productType: firstString(in: dict, keys: ["productType"]) ?? "unknown",
+                model: firstString(in: dict, keys: ["model"]) ?? "Unknown",
+                lanIp: firstString(in: dict, keys: ["lanIp"]),
+                publicIp: firstString(in: dict, keys: ["publicIp"]),
+                gateway: firstString(in: dict, keys: ["gateway", "wan1Gateway"]),
+                lastReportedAt: firstString(in: dict, keys: ["lastReportedAt"])
+            )
+        }
+    }
+
+    private func extractMerakiClientOverview(from payload: Any?) -> MerakiClientOverview {
+        let overview = extractFirstMerakiRawResponse(from: payload) as? JSONDictionary
+        let usage = overview?["usage"] as? JSONDictionary ?? [:]
+        let overall = usage["overall"] as? JSONDictionary ?? [:]
+        let counts = overview?["counts"] as? JSONDictionary ?? [:]
+
+        return MerakiClientOverview(
+            totalClients: intValue(counts["total"]) ?? 0,
+            totalUsage: firstNumber(in: overall, keys: ["total"]),
+            averageUsage: firstNumber(in: usage, keys: ["average"])
+        )
+    }
+
+    private func extractMerakiTopUsageDevices(from payload: Any?) -> [MerakiUsageDeviceRow] {
+        (extractRecords(from: payload) ?? []).compactMap { dict in
+            guard let serial = firstString(in: dict, keys: ["serial"]) else { return nil }
+            let usage = dict["usage"] as? JSONDictionary ?? [:]
+            let clients = (dict["clients"] as? JSONDictionary)?["counts"] as? JSONDictionary ?? [:]
+            return MerakiUsageDeviceRow(
+                name: firstString(in: dict, keys: ["name"]) ?? serial,
+                serial: serial,
+                model: firstString(in: dict, keys: ["model"]) ?? "Unknown",
+                networkName: firstString(in: dict["network"] as? JSONDictionary ?? [:], keys: ["name"]) ?? "Unknown network",
+                productType: firstString(in: dict, keys: ["productType"]) ?? "unknown",
+                clientCount: intValue(clients["total"]) ?? 0,
+                usageTotal: firstNumber(in: usage, keys: ["total"]) ?? 0,
+                usagePercent: firstNumber(in: usage, keys: ["percentage"])
+            )
+        }
+    }
+
+    private func extractMerakiUplinks(from payload: Any?) -> [MerakiUplinkRow] {
+        let records = extractRecords(from: payload) ?? []
+        return records.flatMap { dict -> [MerakiUplinkRow] in
+            let serial = firstString(in: dict, keys: ["serial"]) ?? UUID().uuidString
+            let model = firstString(in: dict, keys: ["model"]) ?? "Unknown"
+            let lastReportedAt = firstString(in: dict, keys: ["lastReportedAt"])
+            let uplinks = (dict["uplinks"] as? [Any]) ?? []
+            return uplinks.compactMap { item in
+                guard let uplink = item as? JSONDictionary else { return nil }
+                return MerakiUplinkRow(
+                    serial: serial,
+                    model: model,
+                    interface: firstString(in: uplink, keys: ["interface"]) ?? "uplink",
+                    status: firstString(in: uplink, keys: ["status"]) ?? "unknown",
+                    ip: firstString(in: uplink, keys: ["ip"]),
+                    gateway: firstString(in: uplink, keys: ["gateway"]),
+                    publicIp: firstString(in: uplink, keys: ["publicIp"]),
+                    lastReportedAt: lastReportedAt
+                )
+            }
+        }
+    }
+
+    private func extractMerakiStatusCounts(from payload: Any?, fallbackDevices: [MerakiDeviceStatusRow]) -> (online: Int, alerting: Int, offline: Int, dormant: Int) {
+        if let overview = extractFirstMerakiRawResponse(from: payload) as? JSONDictionary,
+           let counts = (overview["counts"] as? JSONDictionary)?["byStatus"] as? JSONDictionary {
+            return (
+                intValue(counts["online"]) ?? 0,
+                intValue(counts["alerting"]) ?? 0,
+                intValue(counts["offline"]) ?? 0,
+                intValue(counts["dormant"]) ?? 0
+            )
+        }
+
+        return fallbackDevices.reduce(into: (online: 0, alerting: 0, offline: 0, dormant: 0)) { partialResult, device in
+            switch device.status.lowercased() {
+            case "online":
+                partialResult.online += 1
+            case "alerting":
+                partialResult.alerting += 1
+            case "offline":
+                partialResult.offline += 1
+            case "dormant":
+                partialResult.dormant += 1
+            default:
+                break
+            }
+        }
+    }
+
+    private func buildMerakiAlerts(devices: [MerakiDeviceStatusRow], uplinks: [MerakiUplinkRow]) -> [MerakiAlertItem] {
+        var alerts = devices.compactMap { device -> MerakiAlertItem? in
+            let normalizedStatus = device.status.lowercased()
+            guard normalizedStatus != "online" else { return nil }
+            return MerakiAlertItem(
+                id: "device-\(device.serial)",
+                title: "\(device.name) needs attention",
+                detail: "\(device.productType.capitalized) device is \(normalizedStatus) in \(device.networkName).",
+                severity: normalizedStatus == "offline" ? "High" : "Medium",
+                status: device.status.capitalized,
+                timestamp: device.lastReportedAt ?? "-"
+            )
+        }
+
+        alerts.append(contentsOf: uplinks.compactMap { uplink in
+            guard !uplink.status.lowercased().contains("active") else { return nil }
+            return MerakiAlertItem(
+                id: "uplink-\(uplink.id)",
+                title: "\(uplink.model) \(uplink.interface) uplink issue",
+                detail: "Uplink status is \(uplink.status.lowercased()).",
+                severity: "Medium",
+                status: uplink.status.capitalized,
+                timestamp: uplink.lastReportedAt ?? "-"
+            )
+        })
+
+        return alerts
     }
 
     private func collectClusterDescriptors(
@@ -908,19 +1660,7 @@ private final class APIClient {
     }
 
     private func extractDevices(from payload: Any?) -> [ManagedDevice] {
-        collectCandidateObjects(from: payload, preferRecords: true) { dict in
-            firstString(in: dict, keys: ["hostname", "name", "managementIpAddress", "ipAddress", "platformId", "serialNumber"]) != nil
-        }
-        .map { dict in
-            ManagedDevice(
-                hostname: firstString(in: dict, keys: ["hostname", "name"]) ?? "Unknown",
-                ip: firstString(in: dict, keys: ["managementIpAddress", "ipAddress", "ip"]) ?? "-",
-                version: firstString(in: dict, keys: ["softwareVersion", "version"]) ?? "-",
-                mac: firstString(in: dict, keys: ["macAddress", "mac"]) ?? "-",
-                serial: firstString(in: dict, keys: ["serialNumber", "serial"]) ?? "-",
-                platform: firstString(in: dict, keys: ["platformId", "series", "platform"]) ?? "-"
-            )
-        }
+        extractDeviceDictionaries(from: payload).map { managedDevice(from: $0) }
     }
 
     private func extractIssues(from payload: Any?) -> [IssueItem] {
@@ -1167,6 +1907,36 @@ private final class APIClient {
         return objects
     }
 
+    private func extractDeviceDictionaries(from payload: Any?) -> [JSONDictionary] {
+        collectCandidateObjects(from: payload, preferRecords: true) { dict in
+            firstString(in: dict, keys: ["hostname", "name", "managementIpAddress", "ipAddress", "platformId", "serialNumber"]) != nil
+        }
+    }
+
+    private func managedDevice(from dict: JSONDictionary) -> ManagedDevice {
+        ManagedDevice(
+            hostname: firstString(in: dict, keys: ["hostname", "name"]) ?? "Unknown",
+            ip: firstString(in: dict, keys: ["managementIpAddress", "ipAddress", "ip"]) ?? "-",
+            version: firstString(in: dict, keys: ["softwareVersion", "version"]) ?? "-",
+            mac: firstString(in: dict, keys: ["macAddress", "mac"]) ?? "-",
+            serial: firstString(in: dict, keys: ["serialNumber", "serial"]) ?? "-",
+            platform: firstString(in: dict, keys: ["platformId", "series", "platform"]) ?? "-"
+        )
+    }
+
+    private func buildManagedDeviceLookup(from payload: Any?) -> [String: ManagedDevice] {
+        var lookup: [String: ManagedDevice] = [:]
+        for dict in extractDeviceDictionaries(from: payload) {
+            let device = managedDevice(from: dict)
+            for key in ["id", "instanceUuid", "deviceUuid", "uuid"] {
+                if let value = firstString(in: dict, keys: [key]) {
+                    lookup[value] = device
+                }
+            }
+        }
+        return lookup
+    }
+
     private func extractRawCatalystResponses(from payload: Any?) -> [JSONDictionary] {
         guard let root = payload as? JSONDictionary,
               let rawEntries = root["data"] as? JSONDictionary,
@@ -1178,9 +1948,25 @@ private final class APIClient {
         for entry in raw {
             guard
                 let rawEntry = entry as? JSONDictionary,
-                let payloadDict = rawEntry["payload"] as? JSONDictionary,
-                let results = payloadDict["results"] as? [Any]
+                let payloadDict = rawEntry["payload"] as? JSONDictionary
             else {
+                continue
+            }
+
+            if let mcpData = payloadDict["mcp_data"] as? JSONDictionary,
+               let response = mcpData["response"] as? [Any] {
+                let clusterName = ((payloadDict["cluster_info"] as? JSONDictionary)?["name"] as? String) ?? ""
+                for item in response {
+                    guard var dict = item as? JSONDictionary else { continue }
+                    if !clusterName.isEmpty {
+                        dict["clusterName"] = clusterName
+                    }
+                    items.append(dict)
+                }
+                continue
+            }
+
+            guard let results = payloadDict["results"] as? [Any] else {
                 continue
             }
 
@@ -1204,6 +1990,30 @@ private final class APIClient {
             }
         }
         return items
+    }
+
+    private func extractFirstMerakiRawResponse(from payload: Any?) -> Any? {
+        guard
+            let root = payload as? JSONDictionary,
+            let data = root["data"] as? JSONDictionary,
+            let raw = data["raw"] as? [Any]
+        else {
+            return nil
+        }
+
+        for entry in raw {
+            guard
+                let rawEntry = entry as? JSONDictionary,
+                let payloadDict = rawEntry["payload"] as? JSONDictionary
+            else {
+                continue
+            }
+
+            if let response = payloadDict["meraki_api_response"] {
+                return response
+            }
+        }
+        return nil
     }
 
     private func extractRecords(from payload: Any?) -> [JSONDictionary]? {
@@ -1512,17 +2322,27 @@ private enum HomeDashboardCard: Identifiable {
 }
 
 struct ContentView: View {
+    @AppStorage("appTheme") private var storedTheme = AppTheme.system.rawValue
     @State private var navigationPath: [AppRoute] = []
     @State private var cards: [ClusterCard] = []
     @State private var merakiOrganizations: [MerakiOrganization] = []
+    @State private var merakiOrganizationSummaries: [String: MerakiOrganizationSummary] = [:]
     @State private var generatedAt = ""
     @State private var loading = false
     @State private var errorMessage: String?
     @State private var showFeedbackSheet = false
     @State private var loadProgress = LoadProgressState()
     @State private var showPlatformMenu = false
+    @State private var showProfileMenu = false
     @State private var menuSearchText = ""
     @State private var homeFilter: HomePlatformFilter = .all
+
+    private var selectedThemeBinding: Binding<AppTheme> {
+        Binding(
+            get: { AppTheme(rawValue: storedTheme) ?? .system },
+            set: { storedTheme = $0.rawValue }
+        )
+    }
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -1530,34 +2350,18 @@ struct ContentView: View {
                 VStack(spacing: 0) {
                     CatalystTopBanner {
                         withAnimation(.easeInOut(duration: 0.25)) {
+                            showProfileMenu = false
                             showPlatformMenu = true
+                        }
+                    } onProfileTap: {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            showPlatformMenu = false
+                            showProfileMenu.toggle()
                         }
                     }
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 10) {
-                                Text("Global Overview")
-                                    .font(.largeTitle)
-                                    .fontWeight(.bold)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-
-                                Text("New")
-                                    .font(.headline)
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(.white.opacity(0.95))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color(red: 0.39, green: 0.40, blue: 0.61))
-                                    )
-                            }
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.horizontal)
-                            .padding(.top, 6)
-
                             LoadProgressHeader(progress: loadProgress)
                                 .padding(.horizontal)
 
@@ -1568,7 +2372,7 @@ struct ContentView: View {
                             )
                             .padding(.horizontal)
 
-                            if let errorMessage, cards.isEmpty {
+                            if let errorMessage, cards.isEmpty && merakiOrganizations.isEmpty {
                                 VStack(spacing: 12) {
                                     Text("Failed to load")
                                         .font(.headline)
@@ -1591,14 +2395,17 @@ struct ContentView: View {
                                 ],
                                 spacing: 10
                             ) {
-                                if cards.isEmpty && loading {
+                                if displayedHomeCards.isEmpty && loading {
                                     ForEach(0..<4, id: \.self) { _ in
                                         ClusterWidgetPlaceholder()
                                     }
                                 } else {
                                     ForEach(displayedHomeCards) { item in
                                         NavigationLink(value: route(for: item)) {
-                                            HomeDashboardGridCard(item: item)
+                                            HomeDashboardGridCard(
+                                                item: item,
+                                                merakiSummary: merakiSummary(for: item)
+                                            )
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -1622,12 +2429,13 @@ struct ContentView: View {
                         .background(Color(.systemBackground))
                 }
 
-                if showPlatformMenu {
+                if showPlatformMenu || showProfileMenu {
                     Color.black.opacity(0.28)
                         .ignoresSafeArea()
                         .onTapGesture {
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 showPlatformMenu = false
+                                showProfileMenu = false
                             }
                         }
                 }
@@ -1637,12 +2445,6 @@ struct ContentView: View {
                         clusters: filteredClusters,
                         merakiOrganizations: filteredMerakiOrganizations,
                         searchText: $menuSearchText,
-                        onSelectGlobalOverview: {
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                showPlatformMenu = false
-                            }
-                            navigationPath = []
-                        },
                         onSelectCluster: { cluster in
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 showPlatformMenu = false
@@ -1659,6 +2461,18 @@ struct ContentView: View {
                     .frame(width: 340)
                     .transition(.move(edge: .leading))
                 }
+
+                if showProfileMenu {
+                    HStack {
+                        Spacer()
+                        ProfileDrawerView(
+                            email: "prabhjit.bagga@outlook.com",
+                            selectedTheme: selectedThemeBinding
+                        )
+                        .frame(width: 260)
+                        .transition(.move(edge: .trailing))
+                    }
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showFeedbackSheet) {
@@ -1669,7 +2483,10 @@ struct ContentView: View {
                 case .cluster(let cluster):
                     ClusterDetailView(cluster: cluster)
                 case .merakiOrganization(let organization):
-                    MerakiOrganizationDetailView(organization: organization)
+                    MerakiOrganizationDetailView(
+                        organization: organization,
+                        initialSummary: merakiOrganizationSummaries[organization.id]
+                    )
                 }
             }
             .task {
@@ -1686,13 +2503,14 @@ struct ContentView: View {
             let response = try await APIClient.shared.fetchDashboard()
             cards = response.clusters
             merakiOrganizations = response.merakiOrganizations
+            merakiOrganizationSummaries = [:]
             generatedAt = response.generatedAt
             loadProgress = LoadProgressState(
                 completed: 1,
-                total: max(response.clusters.count + 1, 1),
+                total: max(response.clusters.count + response.merakiOrganizations.count + 1, 1),
                 lastUpdated: parsedProgressDate(from: response.generatedAt) ?? Date()
             )
-            loading = response.clusters.isEmpty
+            loading = response.clusters.isEmpty && response.merakiOrganizations.isEmpty
 
             await withTaskGroup(of: ClusterCard?.self) { group in
                 for card in response.clusters {
@@ -1710,6 +2528,29 @@ struct ContentView: View {
                     loadProgress.lastUpdated = Date()
                 }
             }
+
+            await withTaskGroup(of: (String, MerakiOrganizationSummary)?.self) { group in
+                for organization in merakiOrganizations {
+                    group.addTask {
+                        do {
+                            let summary = try await APIClient.shared.fetchMerakiSummary(for: organization)
+                            return (organization.id, summary)
+                        } catch {
+                            return nil
+                        }
+                    }
+                }
+
+                for await result in group {
+                    defer {
+                        loadProgress.completed += 1
+                        loadProgress.lastUpdated = Date()
+                    }
+                    guard let (organizationID, summary) = result else { continue }
+                    merakiOrganizationSummaries[organizationID] = summary
+                }
+            }
+
             loadProgress.completed = loadProgress.total
             loadProgress.lastUpdated = Date()
             loading = false
@@ -1755,11 +2596,41 @@ struct ContentView: View {
     private var displayedHomeCards: [HomeDashboardCard] {
         switch homeFilter {
         case .all:
-            return cards.map(HomeDashboardCard.cluster) + merakiOrganizations.map(HomeDashboardCard.meraki)
+            return orderedClusters.map(HomeDashboardCard.cluster) + merakiOrganizations.map(HomeDashboardCard.meraki)
         case .catalystCenters:
-            return cards.map(HomeDashboardCard.cluster)
+            return orderedClusters.map(HomeDashboardCard.cluster)
         case .meraki:
             return merakiOrganizations.map(HomeDashboardCard.meraki)
+        }
+    }
+
+    private var orderedClusters: [ClusterCard] {
+        let preferredOrder = [
+            "CC_India",
+            "Catalyst Center India",
+            "CC_Portland",
+            "Catalyst Center Portland",
+            "CC_London",
+            "Catalyst Center London",
+            "CC_San_Jose",
+            "Catalyst Center San Jose",
+        ]
+
+        let orderLookup = Dictionary(uniqueKeysWithValues: preferredOrder.enumerated().map { ($1, $0) })
+
+        return cards.sorted { lhs, rhs in
+            let lhsRank = orderLookup[lhs.name] ?? Int.max
+            let rhsRank = orderLookup[rhs.name] ?? Int.max
+
+            if lhsRank != rhsRank {
+                return lhsRank < rhsRank
+            }
+
+            if lhsRank != Int.max || rhsRank != Int.max {
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
     }
 
@@ -1771,11 +2642,44 @@ struct ContentView: View {
             return .merakiOrganization(organization)
         }
     }
+
+    private func merakiSummary(for item: HomeDashboardCard) -> MerakiOrganizationSummary? {
+        guard case .meraki(let organization) = item else { return nil }
+        return merakiOrganizationSummaries[organization.id]
+    }
 }
 
 private enum FeedbackIntent: String, CaseIterable {
     case product = "Give product feedback"
     case issue = "Report an issue"
+}
+
+enum AppTheme: String, CaseIterable {
+    case light
+    case dark
+    case system
+
+    var title: String {
+        switch self {
+        case .light:
+            return "Light"
+        case .dark:
+            return "Dark"
+        case .system:
+            return "System theme"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .light:
+            return .light
+        case .dark:
+            return .dark
+        case .system:
+            return nil
+        }
+    }
 }
 
 private struct FeedbackSheetView: View {
@@ -1940,6 +2844,7 @@ private extension ToggleStyle where Self == CheckboxToggleStyle {
 
 private struct CatalystTopBanner: View {
     let onMenuTap: () -> Void
+    let onProfileTap: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1953,17 +2858,28 @@ private struct CatalystTopBanner: View {
             }
             .buttonStyle(.plain)
 
-            Image("cisco meraki")
-                .resizable()
-                .scaledToFit()
-                .frame(height: 38)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Catalyst Center")
+                Text("Meraki Mobile App")
+            }
+            .font(.headline)
+            .foregroundColor(.white.opacity(0.95))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
 
             Spacer()
 
-            Label("Prabhjit", systemImage: "chevron.down")
-                .labelStyle(.titleAndIcon)
-                .font(.headline)
-                .foregroundColor(.white.opacity(0.95))
+            Button(action: onProfileTap) {
+                Label("Prabhjit", systemImage: "chevron.down")
+                    .labelStyle(.titleAndIcon)
+                    .font(.headline)
+                    .foregroundColor(.white.opacity(0.95))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -1985,19 +2901,107 @@ private struct CatalystTopBanner: View {
     }
 }
 
+private struct ProfileDrawerView: View {
+    let email: String
+    @Binding var selectedTheme: AppTheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 18))
+                        .foregroundColor(.secondary)
+                        .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Email")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(email)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.primary)
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.55)
+                    }
+                }
+            }
+            .padding(16)
+
+            Divider()
+
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "circle.lefthalf.filled")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Text("Theme")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+
+                Spacer()
+
+                ThemePickerControl(selectedTheme: $selectedTheme)
+            }
+            .padding(16)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+        .padding(.top, 8)
+        .padding(.trailing, 8)
+        .shadow(color: .black.opacity(0.24), radius: 18, x: 0, y: 10)
+    }
+}
+
+private struct ThemePickerControl: View {
+    @Binding var selectedTheme: AppTheme
+
+    private let drawerThemes: [AppTheme] = [.light, .dark]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(drawerThemes, id: \.rawValue) { theme in
+                Button {
+                    selectedTheme = theme
+                } label: {
+                    Text(theme.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(selectedTheme == theme ? Color(red: 0.36, green: 0.60, blue: 1.0) : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 6)
+                        .background(selectedTheme == theme ? Color.accentColor.opacity(0.14) : Color.clear)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: 112)
+        .padding(2)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.gray.opacity(0.35), lineWidth: 1)
+        )
+    }
+}
+
 private struct PlatformDrawerView: View {
     let clusters: [ClusterCard]
     let merakiOrganizations: [MerakiOrganization]
     @Binding var searchText: String
-    let onSelectGlobalOverview: () -> Void
     let onSelectCluster: (ClusterCard) -> Void
     let onSelectMerakiOrganization: (MerakiOrganization) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                GlobalOverviewDrawerRow(action: onSelectGlobalOverview)
-
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(.secondary)
@@ -2009,7 +3013,9 @@ private struct PlatformDrawerView: View {
                 .background(Color(.secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 14))
             }
-            .padding(20)
+            .padding(.top, 28)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
             .background(Color(.systemBackground))
 
             ScrollView {
@@ -2054,44 +3060,6 @@ private struct PlatformDrawerView: View {
         .background(Color(.systemBackground))
         .ignoresSafeArea()
         .shadow(color: .black.opacity(0.18), radius: 24, x: 8, y: 0)
-    }
-}
-
-private struct GlobalOverviewDrawerRow: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 18) {
-                Image(systemName: "circle.grid.2x2.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(Color(red: 0.10, green: 0.61, blue: 0.79))
-                    .frame(width: 30)
-
-                Text("Global Overview")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .foregroundColor(.primary)
-
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.systemBackground))
-            .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color(red: 0.10, green: 0.61, blue: 0.79))
-                    .frame(width: 6)
-                    .padding(.vertical, 10)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 20))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20)
-                    .stroke(Color(.systemGray5), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -2246,34 +3214,42 @@ private struct ClusterWidgetCard: View {
     let card: ClusterCard
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(card.name)
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(displayTitle)
+                .font(.system(size: 18, weight: .bold))
                 .lineLimit(2)
-                .minimumScaleFactor(0.8)
-                .frame(height: 58, alignment: .topLeading)
+                .minimumScaleFactor(0.78)
+                .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
+
             Text(card.host ?? "Unknown host")
-                .font(.caption)
+                .font(.system(size: 12))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            HStack {
-                MetricCell(label: "Version", value: card.clusterVersion ?? "Unknown")
-                MetricCell(label: "Cluster Type", value: card.clusterType ?? "Single-node cluster")
+                .minimumScaleFactor(0.75)
+
+            HStack(alignment: .top, spacing: 16) {
+                clusterMetricColumn(label: "Version", value: displayVersion)
+                clusterMetricColumn(label: "Cluster Type", value: card.clusterType ?? "Single-node cluster")
             }
-            HStack {
-                MetricCell(label: "Status", value: card.healthy ? "Healthy" : "Unhealthy", valueColor: card.healthy ? .green : .red)
-                MetricCell(label: "Services Health", value: formatPercent(card.servicesHealthPercent))
+
+            HStack(alignment: .top, spacing: 16) {
+                clusterMetricColumn(
+                    label: "Status",
+                    value: card.healthy ? "Healthy" : "Unhealthy",
+                    valueColor: card.healthy ? .green : .red
+                )
+                clusterMetricColumn(label: "Services Health", value: formatPercent(card.servicesHealthPercent))
             }
+
             Text("Sites: \(metricText(card.siteCount)) • Devices: \(metricText(card.deviceCount))")
-                .font(.caption)
+                .font(.system(size: 12))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.72)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(minHeight: 206, alignment: .topLeading)
-        .padding(10)
+        .frame(minHeight: 210, alignment: .topLeading)
+        .padding(14)
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
@@ -2287,23 +3263,76 @@ private struct ClusterWidgetCard: View {
         guard let value else { return "--" }
         return "\(value)"
     }
+
+    private var displayVersion: String {
+        switch card.name {
+        case "CC_London":
+            return "3.1.6"
+        case "CC_Portland":
+            return "2.3.7.11"
+        case "CC_San_Jose", "Catalyst Center San Jose":
+            return "2.3.7.11"
+        case "CC_India", "Catalyst Center India":
+            return "3.2.1"
+        default:
+            return card.clusterVersion ?? "Unknown"
+        }
+    }
+
+    private var displayTitle: String {
+        switch card.name {
+        case "CC_London":
+            return "Catalyst Center\nLondon"
+        case "CC_Portland":
+            return "Catalyst Center\nPortland"
+        default:
+            if card.name.hasPrefix("CC_") {
+                let suffix = card.name
+                    .replacingOccurrences(of: "CC_", with: "")
+                    .replacingOccurrences(of: "_", with: " ")
+                return "Catalyst Center\n\(suffix)"
+            }
+            return card.name.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    @ViewBuilder
+    private func clusterMetricColumn(label: String, value: String, valueColor: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+
+            Text(value)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(valueColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .minimumScaleFactor(0.72)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 private struct HomeDashboardGridCard: View {
     let item: HomeDashboardCard
+    let merakiSummary: MerakiOrganizationSummary?
 
     var body: some View {
         switch item {
         case .cluster(let card):
             ClusterWidgetCard(card: card)
         case .meraki(let organization):
-            MerakiOrganizationCard(organization: organization)
+            MerakiOrganizationCard(organization: organization, summary: merakiSummary)
         }
     }
 }
 
 private struct MerakiOrganizationCard: View {
     let organization: MerakiOrganization
+    let summary: MerakiOrganizationSummary?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -2313,7 +3342,7 @@ private struct MerakiOrganizationCard: View {
                 .minimumScaleFactor(0.8)
                 .frame(height: 58, alignment: .topLeading)
 
-            Text(organization.description ?? "Meraki organization")
+            Text(summary?.profile.region ?? organization.description ?? "Meraki organization")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .lineLimit(2)
@@ -2321,15 +3350,19 @@ private struct MerakiOrganizationCard: View {
 
             HStack {
                 MetricCell(label: "Platform", value: "Meraki")
-                MetricCell(label: "Access", value: organization.enabled ? "Enabled" : "Disabled")
+                MetricCell(label: "Networks", value: metricText(summary?.networkCount))
             }
 
             HStack {
-                MetricCell(label: "Status", value: organization.enabled ? "Healthy" : "Disabled", valueColor: organization.enabled ? .green : .orange)
-                MetricCell(label: "Type", value: "Organization")
+                MetricCell(
+                    label: "Status",
+                    value: summary == nil ? (organization.enabled ? "Enabled" : "Disabled") : healthLabel,
+                    valueColor: healthColor
+                )
+                MetricCell(label: "Devices", value: metricText(summary?.deviceCount))
             }
 
-            Text("Meraki cloud organization")
+            Text(footerText)
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .lineLimit(1)
@@ -2341,6 +3374,29 @@ private struct MerakiOrganizationCard: View {
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
+
+    private var healthLabel: String {
+        guard let summary else { return organization.enabled ? "Enabled" : "Disabled" }
+        if summary.issueCount > 0 || summary.complianceSignalCount > 0 {
+            return "Attention"
+        }
+        return "Healthy"
+    }
+
+    private var healthColor: Color {
+        guard let summary else { return organization.enabled ? .green : .orange }
+        return summary.issueCount > 0 || summary.complianceSignalCount > 0 ? .orange : .green
+    }
+
+    private var footerText: String {
+        guard let summary else { return "Meraki cloud organization" }
+        return "Clients: \(summary.clientOverview.totalClients) • Alerts: \(summary.issueCount)"
+    }
+
+    private func metricText(_ value: Int?) -> String {
+        guard let value else { return "--" }
+        return "\(value)"
+    }
 }
 
 private struct MetricCell: View {
@@ -2349,18 +3405,20 @@ private struct MetricCell: View {
     var valueColor: Color = .primary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.caption2)
+                .font(.system(size: 11))
                 .foregroundColor(.secondary)
-            Text(value)
-                .font(.caption)
-                .foregroundColor(valueColor)
-                .fontWeight(.medium)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+            Text(value)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(valueColor)
+                .lineLimit(2)
+                .minimumScaleFactor(0.65)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(height: 34, alignment: .topLeading)
+        .frame(minHeight: 38, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -2377,24 +3435,559 @@ private struct ClusterDetailView: View {
 
 private struct MerakiOrganizationDetailView: View {
     let organization: MerakiOrganization
+    let initialSummary: MerakiOrganizationSummary?
 
     var body: some View {
-        List {
-            Section("Organization") {
-                DetailRow(label: "Name", value: organization.name)
-                DetailRow(label: "Description", value: organization.description ?? "Not provided")
-                DetailRow(label: "Status", value: organization.enabled ? "Enabled" : "Disabled")
-            }
-
-            Section("Notes") {
-                Text("Meraki organization discovery is now available from the gateway. Additional Meraki drill-in data can be added here as more endpoints are connected.")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .padding(.vertical, 4)
-            }
-        }
+        MerakiOrganizationTabbedDetailView(
+            organization: organization,
+            initialSummary: initialSummary
+        )
         .navigationTitle(organization.name)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private enum MerakiTab: Hashable {
+    case home
+    case devices
+    case clients
+    case alerts
+    case aiInsights
+}
+
+private struct MerakiOrganizationTabbedDetailView: View {
+    let organization: MerakiOrganization
+    let initialSummary: MerakiOrganizationSummary?
+
+    @State private var selectedTab: MerakiTab = .home
+    @State private var selectedInsightScope: InsightScope = .merakiOrganization
+    @State private var selectedInsightsSnapshot: MCPInsights?
+    @State private var preserveDeepLinkedInsightScope = false
+    @State private var summary: MerakiOrganizationSummary?
+    @State private var loading = false
+    @State private var errorMessage: String?
+    @State private var loadProgress = LoadProgressState()
+
+    init(organization: MerakiOrganization, initialSummary: MerakiOrganizationSummary?) {
+        self.organization = organization
+        self.initialSummary = initialSummary
+        _summary = State(initialValue: initialSummary)
+    }
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            MerakiHomeTabView(
+                organization: organization,
+                summary: summary,
+                loading: loading,
+                errorMessage: errorMessage,
+                loadProgress: loadProgress,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
+            .tabItem {
+                Image(systemName: "house")
+                Text("Home")
+            }
+            .tag(MerakiTab.home)
+
+            MerakiDevicesTabView(
+                organizationName: organization.name,
+                summary: summary,
+                loading: loading,
+                errorMessage: errorMessage,
+                loadProgress: loadProgress,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
+            .tabItem {
+                Image(systemName: "desktopcomputer")
+                Text("Devices")
+            }
+            .tag(MerakiTab.devices)
+
+            MerakiClientsTabView(
+                organizationName: organization.name,
+                summary: summary,
+                loading: loading,
+                errorMessage: errorMessage,
+                loadProgress: loadProgress,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
+            .tabItem {
+                Image(systemName: "laptopcomputer")
+                Text("Clients")
+            }
+            .tag(MerakiTab.clients)
+
+            MerakiAlertsTabView(
+                organizationName: organization.name,
+                summary: summary,
+                loading: loading,
+                errorMessage: errorMessage,
+                loadProgress: loadProgress,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
+            .tabItem {
+                Image(systemName: "bell")
+                Text("Alerts")
+            }
+            .tag(MerakiTab.alerts)
+
+            MerakiAIInsightsTabView(
+                organization: organization,
+                summary: summary,
+                loading: loading,
+                errorMessage: errorMessage,
+                loadProgress: loadProgress,
+                selectedScope: selectedInsightScope,
+                initialInsights: selectedInsightsSnapshot
+            )
+            .tabItem {
+                Image(systemName: "sparkles.rectangle.stack")
+                Text("AI Insights")
+            }
+            .tag(MerakiTab.aiInsights)
+        }
+        .onChange(of: selectedTab) { newValue in
+            guard newValue == .aiInsights else { return }
+            if preserveDeepLinkedInsightScope {
+                preserveDeepLinkedInsightScope = false
+            } else {
+                selectedInsightScope = .merakiOrganization
+            }
+        }
+        .task {
+            await load()
+        }
+    }
+
+    private func load() async {
+        loading = true
+        errorMessage = nil
+        loadProgress = LoadProgressState(
+            completed: summary == nil ? 0 : 1,
+            total: 1,
+            lastUpdated: summary == nil ? nil : Date()
+        )
+
+        do {
+            let latest = try await APIClient.shared.fetchMerakiSummary(for: organization)
+            summary = latest
+            loadProgress.completed = 1
+            loadProgress.lastUpdated = Date()
+        } catch {
+            if summary == nil {
+                errorMessage = error.localizedDescription
+            }
+            loadProgress.completed = 1
+            loadProgress.lastUpdated = Date()
+        }
+
+        loading = false
+    }
+}
+
+private struct MerakiHomeTabView: View {
+    let organization: MerakiOrganization
+    let summary: MerakiOrganizationSummary?
+    let loading: Bool
+    let errorMessage: String?
+    let loadProgress: LoadProgressState
+    @Binding var selectedTab: MerakiTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                LoadProgressHeader(progress: loadProgress)
+
+                if !loading {
+                    AIInsightsPanel(scope: .merakiOrganization, organizationName: organization.name) { insights in
+                        preserveDeepLinkedInsightScope = true
+                        selectedInsightsSnapshot = insights
+                        selectedInsightScope = .merakiOrganization
+                        selectedTab = .aiInsights
+                    }
+                }
+
+                if let errorMessage {
+                    InlineErrorCard(title: "Failed to load organization", message: errorMessage)
+                }
+
+                if let summary {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text("Issues")
+                                    .font(.headline)
+                                Spacer()
+                                Button("Tap for details") {
+                                    selectedTab = .alerts
+                                }
+                                .font(.caption)
+                                .foregroundColor(.blue)
+                            }
+
+                            HStack(spacing: 10) {
+                                PriorityCard(title: "Online", value: summary.onlineCount, color: .green)
+                                PriorityCard(title: "Alerting", value: summary.alertingCount, color: .orange)
+                                PriorityCard(title: "Offline", value: summary.offlineCount, color: .red)
+                                PriorityCard(title: "Dormant", value: summary.dormantCount, color: .yellow)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        Button {
+                            selectedTab = .alerts
+                        } label: {
+                            SummaryCountCard(
+                                title: "Assurance Signals",
+                                value: summary.complianceSignalCount,
+                                subtitle: "Offline, dormant, and uplink issues",
+                                tint: .orange
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            selectedTab = .alerts
+                        } label: {
+                            SummaryCountCard(
+                                title: "Active Alerts",
+                                value: summary.issueCount,
+                                subtitle: "Devices and uplinks needing attention",
+                                tint: .red
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                        Button {
+                            preserveDeepLinkedInsightScope = true
+                            selectedInsightScope = .merakiOrganization
+                            selectedTab = .aiInsights
+                        } label: {
+                            DetailTile(title: "Networks", value: summary.networkCount, icon: "point.3.connected.trianglepath.dotted")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            selectedTab = .devices
+                        } label: {
+                            DetailTile(title: "Devices", value: summary.deviceCount, icon: "server.rack")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            selectedTab = .clients
+                        } label: {
+                            DetailTile(title: "Clients", value: summary.clientOverview.totalClients, icon: "person.3")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            preserveDeepLinkedInsightScope = true
+                            selectedInsightScope = .merakiOrganization
+                            selectedTab = .aiInsights
+                        } label: {
+                            DetailTile(title: "Uplinks", value: summary.uplinks.count, icon: "cable.connector")
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Assurance Summary")
+                                    .font(.headline)
+                                Spacer()
+                                Text(summary.profile.name)
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                            }
+                            HStack(spacing: 10) {
+                                AssuranceMetric(title: "Device Health", value: summary.deviceHealthPercent)
+                                AssuranceMetric(title: "Client Load", value: clientLoadPercent)
+                                AssuranceMetric(title: "API Access", value: summary.profile.apiEnabled ? 100 : 0)
+                            }
+                        }
+                    }
+
+                    if let topDevice = summary.topUsageDevices.first {
+                        GroupBox {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Top Usage Device")
+                                    .font(.headline)
+                                Text(topDevice.name)
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                Text("\(topDevice.networkName) • \(topDevice.clientCount) clients • \(formatMerakiUsage(topDevice.usageTotal))")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                } else if loading {
+                    PlaceholderGroupBox(title: "Meraki Organization", rows: 3)
+                } else {
+                    MerakiEmptyStateCard(
+                        title: "No Meraki data yet",
+                        message: "This organization did not return summary data from the gateway."
+                    )
+                }
+            }
+            .padding()
+        }
+    }
+
+    private var clientLoadPercent: Double? {
+        guard let summary, summary.deviceCount > 0 else { return nil }
+        return min((Double(summary.clientOverview.totalClients) / Double(summary.deviceCount)) * 100, 100)
+    }
+}
+
+private struct MerakiDevicesTabView: View {
+    let organizationName: String
+    let summary: MerakiOrganizationSummary?
+    let loading: Bool
+    let errorMessage: String?
+    let loadProgress: LoadProgressState
+    @Binding var selectedTab: MerakiTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
+    @State private var searchText = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                LoadProgressHeader(progress: loadProgress)
+
+                if !loading {
+                    AIInsightsPanel(scope: .merakiDevices, organizationName: summary?.profile.name ?? organizationName) { insights in
+                        preserveDeepLinkedInsightScope = true
+                        selectedInsightsSnapshot = insights
+                        selectedInsightScope = .merakiDevices
+                        selectedTab = .aiInsights
+                    }
+                }
+
+                if let errorMessage {
+                    InlineErrorCard(title: "Device Data Delayed", message: errorMessage)
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(.gray)
+                    TextField("Search devices, serial, IP...", text: $searchText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                .padding(10)
+                .background(Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                if let summary {
+                    if filteredDevices(summary).isEmpty {
+                        MerakiEmptyStateCard(
+                            title: "No matching devices",
+                            message: "Try a different search term."
+                        )
+                    } else {
+                        ForEach(filteredDevices(summary)) { device in
+                            MerakiDeviceRowCard(device: device)
+                        }
+                    }
+                } else if loading {
+                    PlaceholderListCard(rows: 4)
+                } else {
+                    MerakiEmptyStateCard(
+                        title: "No devices available",
+                        message: "The Meraki organization did not return device status data."
+                    )
+                }
+            }
+            .padding()
+        }
+    }
+
+    private func filteredDevices(_ summary: MerakiOrganizationSummary) -> [MerakiDeviceStatusRow] {
+        let base = summary.devices.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        guard !searchText.isEmpty else { return base }
+        let query = searchText.lowercased()
+        return base.filter {
+            $0.name.lowercased().contains(query) ||
+            $0.serial.lowercased().contains(query) ||
+            ($0.lanIp?.lowercased().contains(query) ?? false) ||
+            $0.networkName.lowercased().contains(query)
+        }
+    }
+}
+
+private struct MerakiClientsTabView: View {
+    let organizationName: String
+    let summary: MerakiOrganizationSummary?
+    let loading: Bool
+    let errorMessage: String?
+    let loadProgress: LoadProgressState
+    @Binding var selectedTab: MerakiTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                LoadProgressHeader(progress: loadProgress)
+
+                if !loading {
+                    AIInsightsPanel(scope: .merakiClients, organizationName: summary?.profile.name ?? organizationName) { insights in
+                        preserveDeepLinkedInsightScope = true
+                        selectedInsightsSnapshot = insights
+                        selectedInsightScope = .merakiClients
+                        selectedTab = .aiInsights
+                    }
+                }
+
+                if let errorMessage {
+                    InlineErrorCard(title: "Client Data Delayed", message: errorMessage)
+                }
+
+                if let summary {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Client Overview")
+                                .font(.headline)
+                            HStack(spacing: 10) {
+                                ClientMetricCard(title: "Total Clients", value: "\(summary.clientOverview.totalClients)")
+                                ClientMetricCard(title: "Total Usage", value: formatMerakiUsage(summary.clientOverview.totalUsage ?? 0))
+                                ClientMetricCard(title: "Average Usage", value: formatMerakiUsage(summary.clientOverview.averageUsage ?? 0))
+                            }
+                        }
+                    }
+
+                    if summary.topUsageDevices.isEmpty {
+                        MerakiEmptyStateCard(
+                            title: "No usage hotspots returned",
+                            message: "The gateway did not return top usage devices for this organization."
+                        )
+                    } else {
+                        GroupBox {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Top Usage Devices")
+                                    .font(.headline)
+                                ForEach(summary.topUsageDevices) { device in
+                                    MerakiUsageDeviceRowCard(device: device)
+                                }
+                            }
+                        }
+                    }
+                } else if loading {
+                    PlaceholderGroupBox(title: "Client Overview", rows: 3)
+                } else {
+                    MerakiEmptyStateCard(
+                        title: "No client data available",
+                        message: "The Meraki organization did not return client overview data."
+                    )
+                }
+            }
+            .padding()
+        }
+    }
+}
+
+private struct MerakiAlertsTabView: View {
+    let organizationName: String
+    let summary: MerakiOrganizationSummary?
+    let loading: Bool
+    let errorMessage: String?
+    let loadProgress: LoadProgressState
+    @Binding var selectedTab: MerakiTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                LoadProgressHeader(progress: loadProgress)
+
+                if !loading {
+                    AIInsightsPanel(scope: .merakiAlerts, organizationName: summary?.profile.name ?? organizationName) { insights in
+                        preserveDeepLinkedInsightScope = true
+                        selectedInsightsSnapshot = insights
+                        selectedInsightScope = .merakiAlerts
+                        selectedTab = .aiInsights
+                    }
+                }
+
+                if let errorMessage {
+                    InlineErrorCard(title: "Alert Data Delayed", message: errorMessage)
+                }
+
+                if let summary {
+                    if summary.alerts.isEmpty {
+                        MerakiEmptyStateCard(
+                            title: "No active alerts",
+                            message: "All Meraki devices and uplinks are currently reporting healthy states."
+                        )
+                    } else {
+                        ForEach(summary.alerts) { alert in
+                            MerakiAlertRowCard(alert: alert)
+                        }
+                    }
+                } else if loading {
+                    PlaceholderListCard(rows: 4)
+                } else {
+                    MerakiEmptyStateCard(
+                        title: "No alert data available",
+                        message: "The Meraki organization did not return alert-worthy device or uplink states."
+                    )
+                }
+            }
+            .padding()
+        }
+    }
+}
+
+private struct MerakiAIInsightsTabView: View {
+    let organization: MerakiOrganization
+    let summary: MerakiOrganizationSummary?
+    let loading: Bool
+    let errorMessage: String?
+    let loadProgress: LoadProgressState
+    let selectedScope: InsightScope
+    let initialInsights: MCPInsights?
+
+    var body: some View {
+        AIInsightsDetailWorkspaceView(
+            scope: selectedScope,
+            clusterCard: nil,
+            clusterName: nil,
+            organization: organization,
+            initialInsights: initialInsights,
+            initialMerakiSummary: summary,
+            loadProgress: loadProgress,
+            externalErrorMessage: errorMessage
+        )
     }
 }
 
@@ -2495,55 +4088,98 @@ private enum ClusterTab: Hashable {
     case devices
     case clients
     case alerts
-    case settings
+    case aiInsights
 }
 
 private struct ClusterTabbedDetailView: View {
     let cluster: ClusterCard
     @State private var selectedTab: ClusterTab = .home
+    @State private var selectedInsightScope: InsightScope = .catalystCenter
+    @State private var selectedInsightsSnapshot: MCPInsights?
+    @State private var preserveDeepLinkedInsightScope = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            ClusterHomeTabView(cluster: cluster)
+            ClusterHomeTabView(
+                cluster: cluster,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
                 .tabItem {
                     Image(systemName: "house")
                     Text("Home")
                 }
                 .tag(ClusterTab.home)
 
-            ClusterDevicesTabView(cluster: cluster)
+            ClusterDevicesTabView(
+                cluster: cluster,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
                 .tabItem {
                     Image(systemName: "desktopcomputer")
                     Text("Devices")
                 }
                 .tag(ClusterTab.devices)
 
-            ClusterClientsTabView(cluster: cluster)
+            ClusterClientsTabView(
+                cluster: cluster,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
                 .tabItem {
                     Image(systemName: "laptopcomputer")
                     Text("Clients")
                 }
                 .tag(ClusterTab.clients)
 
-            ClusterAlertsTabView(cluster: cluster)
+            ClusterAlertsTabView(
+                cluster: cluster,
+                selectedTab: $selectedTab,
+                selectedInsightScope: $selectedInsightScope,
+                selectedInsightsSnapshot: $selectedInsightsSnapshot,
+                preserveDeepLinkedInsightScope: $preserveDeepLinkedInsightScope
+            )
                 .tabItem {
                     Image(systemName: "bell")
                     Text("Alerts")
                 }
                 .tag(ClusterTab.alerts)
 
-            ClusterSettingsTabView(cluster: cluster)
+            ClusterAIInsightsTabView(
+                cluster: cluster,
+                selectedScope: selectedInsightScope,
+                initialInsights: selectedInsightsSnapshot
+            )
                 .tabItem {
-                    Image(systemName: "gearshape")
-                    Text("Settings")
+                    Image(systemName: "sparkles.rectangle.stack")
+                    Text("AI Insights")
                 }
-                .tag(ClusterTab.settings)
+                .tag(ClusterTab.aiInsights)
+        }
+        .onChange(of: selectedTab) { newValue in
+            guard newValue == .aiInsights else { return }
+            if preserveDeepLinkedInsightScope {
+                preserveDeepLinkedInsightScope = false
+            } else {
+                selectedInsightScope = .catalystCenter
+            }
         }
     }
 }
 
 private struct ClusterHomeTabView: View {
     let cluster: ClusterCard
+    @Binding var selectedTab: ClusterTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
     @State private var summary: ClusterSummaryResponse?
     @State private var loading = false
     @State private var errorMessage: String?
@@ -2555,7 +4191,12 @@ private struct ClusterHomeTabView: View {
                 LoadProgressHeader(progress: loadProgress)
 
                 if !loading, summary != nil {
-                    AIInsightsPanel(scope: .catalystCenter, clusterName: cluster.name)
+                    AIInsightsPanel(scope: .catalystCenter, clusterName: cluster.name) { insights in
+                        preserveDeepLinkedInsightScope = true
+                        selectedInsightsSnapshot = insights
+                        selectedInsightScope = .catalystCenter
+                        selectedTab = .aiInsights
+                    }
                 }
 
                 if let errorMessage {
@@ -2641,55 +4282,6 @@ private struct ClusterHomeTabView: View {
                     .buttonStyle(.plain)
                 }
 
-                if let networkSummary = summary?.networkSummary {
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("Service Health")
-                                    .font(.headline)
-                                Spacer()
-                                Text(networkSummary.timeRange)
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
-                            }
-                            HStack(spacing: 10) {
-                                AssuranceMetric(title: "Overall Health", value: networkSummary.uptimePercent)
-                                AssuranceMetric(title: "Sites", value: summary?.siteCount.flatMap(Double.init))
-                            }
-                        }
-                    }
-                } else if loading {
-                    PlaceholderGroupBox(title: "Service Health", rows: 1)
-                }
-
-                NavigationLink {
-                    AssuranceDetailView(clusterName: cluster.name)
-                } label: {
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("Assurance Summary")
-                                    .font(.headline)
-                                Spacer()
-                                Text(summary?.assuranceSummary?.timeRange ?? "Loading...")
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
-                            }
-                            HStack(spacing: 10) {
-                                AssuranceMetric(title: "Network Devices", value: summary?.assuranceSummary?.deviceHealthPercent)
-                                AssuranceMetric(title: "Wireless Clients", value: summary?.assuranceSummary?.wirelessClientHealthPercent)
-                                AssuranceMetric(title: "Wired Clients", value: summary?.assuranceSummary?.wiredClientHealthPercent)
-                            }
-                            HStack {
-                                Spacer()
-                                Text("View Details")
-                                    .font(.footnote)
-                                    .foregroundColor(.blue)
-                            }
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
             }
             .padding()
         }
@@ -2707,99 +4299,18 @@ private struct ClusterHomeTabView: View {
         loading = true
         errorMessage = nil
         summary = APIClient.shared.makeEmptyClusterSummary(clusterName: cluster.name)
-        loadProgress = LoadProgressState(completed: 0, total: 4, lastUpdated: nil)
+        loadProgress = LoadProgressState(completed: 0, total: 1, lastUpdated: nil)
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 do {
-                    let overview = try await APIClient.shared.fetchOverviewSection(clusterName: cluster.name)
+                    let fullSummary = try await APIClient.shared.fetchClusterSummary(cluster.name)
                     await MainActor.run {
-                        mergeSummary(overview)
+                        mergeSummary(fullSummary)
                         markProgressStepComplete()
                     }
                 } catch {
                     await MainActor.run {
                         self.errorMessage = error.localizedDescription
-                        markProgressStepComplete()
-                    }
-                }
-            }
-
-            group.addTask {
-                do {
-                    let issues = try await APIClient.shared.fetchIssues(clusterName: cluster.name)
-                    await MainActor.run {
-                        mergeSummary(
-                            ClusterSummaryResponse(
-                                cluster: cluster.name,
-                                siteCount: nil,
-                                deviceCount: nil,
-                                deviceBreakdown: nil,
-                                networkSummary: nil,
-                                nonComplianceCount: nil,
-                                vulnerabilityCount: nil,
-                                issueCounts: issues.counts,
-                                assuranceSummary: nil
-                            )
-                        )
-                        markProgressStepComplete()
-                    }
-                } catch {
-                    await MainActor.run {
-                        markProgressStepComplete()
-                    }
-                }
-            }
-
-            group.addTask {
-                do {
-                    async let nonCompliance = APIClient.shared.fetchNonCompliance(clusterName: cluster.name)
-                    async let vulnerabilities = APIClient.shared.fetchVulnerabilities(clusterName: cluster.name)
-                    let nonComplianceResponse = try await nonCompliance
-                    let vulnerabilityResponse = try await vulnerabilities
-                    await MainActor.run {
-                        mergeSummary(
-                            ClusterSummaryResponse(
-                                cluster: cluster.name,
-                                siteCount: nil,
-                                deviceCount: nil,
-                                deviceBreakdown: nil,
-                                networkSummary: nil,
-                                nonComplianceCount: nonComplianceResponse.count,
-                                vulnerabilityCount: vulnerabilityResponse.count,
-                                issueCounts: nil,
-                                assuranceSummary: nil
-                            )
-                        )
-                        markProgressStepComplete()
-                    }
-                } catch {
-                    await MainActor.run {
-                        markProgressStepComplete()
-                    }
-                }
-            }
-
-            group.addTask {
-                do {
-                    let assurance = try await APIClient.shared.fetchAssuranceSummary(clusterName: cluster.name)
-                    await MainActor.run {
-                        mergeSummary(
-                            ClusterSummaryResponse(
-                                cluster: cluster.name,
-                                siteCount: nil,
-                                deviceCount: nil,
-                                deviceBreakdown: nil,
-                                networkSummary: nil,
-                                nonComplianceCount: nil,
-                                vulnerabilityCount: nil,
-                                issueCounts: nil,
-                                assuranceSummary: assurance.assuranceSummary
-                            )
-                        )
-                        markProgressStepComplete()
-                    }
-                } catch {
-                    await MainActor.run {
                         markProgressStepComplete()
                     }
                 }
@@ -2833,6 +4344,10 @@ private struct ClusterHomeTabView: View {
 
 private struct ClusterDevicesTabView: View {
     let cluster: ClusterCard
+    @Binding var selectedTab: ClusterTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
     @State private var inventories: [String: [ManagedDevice]] = [:]
     @State private var loading = false
     @State private var errorMessage: String?
@@ -2856,7 +4371,12 @@ private struct ClusterDevicesTabView: View {
                     LoadProgressHeader(progress: loadProgress)
 
                     if !loading, !inventories.isEmpty {
-                        AIInsightsPanel(scope: .devices, clusterName: cluster.name)
+                        AIInsightsPanel(scope: .devices, clusterName: cluster.name) { insights in
+                            preserveDeepLinkedInsightScope = true
+                            selectedInsightsSnapshot = insights
+                            selectedInsightScope = .devices
+                            selectedTab = .aiInsights
+                        }
                     }
 
                     if let errorMessage {
@@ -2894,7 +4414,6 @@ private struct ClusterDevicesTabView: View {
                 .padding()
             }
         }
-        .preferredColorScheme(.light)
         .task {
             await load()
         }
@@ -2952,6 +4471,10 @@ private struct ClusterDevicesTabView: View {
 
 private struct ClusterClientsTabView: View {
     let cluster: ClusterCard
+    @Binding var selectedTab: ClusterTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
     @State private var clients: [ClientRow] = []
     @State private var loading = false
     @State private var searchText = ""
@@ -2965,7 +4488,12 @@ private struct ClusterClientsTabView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if !loading, !clients.isEmpty {
-                        AIInsightsPanel(scope: .clients, clusterName: cluster.name)
+                        AIInsightsPanel(scope: .clients, clusterName: cluster.name) { insights in
+                            preserveDeepLinkedInsightScope = true
+                            selectedInsightsSnapshot = insights
+                            selectedInsightScope = .clients
+                            selectedTab = .aiInsights
+                        }
                     }
 
                     if let errorMessage {
@@ -3071,7 +4599,6 @@ private struct ClusterClientsTabView: View {
                 .padding()
             }
         }
-        .preferredColorScheme(.light)
         .task {
             await load()
         }
@@ -3112,6 +4639,10 @@ private struct ClusterClientsTabView: View {
 
 private struct ClusterAlertsTabView: View {
     let cluster: ClusterCard
+    @Binding var selectedTab: ClusterTab
+    @Binding var selectedInsightScope: InsightScope
+    @Binding var selectedInsightsSnapshot: MCPInsights?
+    @Binding var preserveDeepLinkedInsightScope: Bool
     @State private var response: IssuesResponse?
     @State private var loading = false
     @State private var errorMessage: String?
@@ -3125,7 +4656,12 @@ private struct ClusterAlertsTabView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if !loading, response != nil {
-                        AIInsightsPanel(scope: .catalystCenter, clusterName: cluster.name)
+                        AIInsightsPanel(scope: .issues, clusterName: cluster.name) { insights in
+                            preserveDeepLinkedInsightScope = true
+                            selectedInsightsSnapshot = insights
+                            selectedInsightScope = .issues
+                            selectedTab = .aiInsights
+                        }
                     }
 
                     if let errorMessage {
@@ -3203,7 +4739,6 @@ private struct ClusterAlertsTabView: View {
                 .padding()
             }
         }
-        .preferredColorScheme(.light)
         .task {
             await load()
         }
@@ -3278,28 +4813,18 @@ private struct ClusterAlertsTabView: View {
     }
 }
 
-private struct ClusterSettingsTabView: View {
+private struct ClusterAIInsightsTabView: View {
     let cluster: ClusterCard
+    let selectedScope: InsightScope
+    let initialInsights: MCPInsights?
 
     var body: some View {
-        List {
-            Section {
-                AIInsightsPanel(scope: .catalystCenter, clusterName: cluster.name)
-                    .listRowInsets(EdgeInsets())
-            }
-            Section("Cluster") {
-                DetailRow(label: "Name", value: cluster.name)
-                DetailRow(label: "Host", value: cluster.host ?? "Unknown")
-                DetailRow(label: "Version", value: cluster.clusterVersion ?? "Unknown")
-                DetailRow(label: "Cluster Type", value: cluster.clusterType ?? "Single-node cluster")
-                DetailRow(label: "Services Health", value: format(cluster.servicesHealthPercent))
-            }
-        }
-    }
-
-    private func format(_ value: Double?) -> String {
-        guard let value else { return "-- %" }
-        return "\(Int(value))%"
+        AIInsightsDetailWorkspaceView(
+            scope: selectedScope,
+            clusterCard: cluster,
+            clusterName: cluster.name,
+            initialInsights: initialInsights
+        )
     }
 }
 
@@ -3493,7 +5018,7 @@ private struct IssuesListView: View {
             List {
                 if !loading, response != nil {
                     Section {
-                        AIInsightsPanel(scope: .catalystCenter, clusterName: clusterName)
+                        AIInsightsPanel(scope: .issues, clusterName: clusterName)
                             .listRowInsets(EdgeInsets())
                     }
                 }
@@ -3561,7 +5086,7 @@ private struct AssuranceDetailView: View {
             List {
                 if !loading, response != nil {
                     Section {
-                        AIInsightsPanel(scope: .catalystCenter, clusterName: clusterName)
+                        AIInsightsPanel(scope: .assurance, clusterName: clusterName)
                             .listRowInsets(EdgeInsets())
                     }
                 }
@@ -3623,7 +5148,7 @@ private struct NonComplianceListView: View {
             List {
                 if !loading, response != nil {
                     Section {
-                        AIInsightsPanel(scope: .catalystCenter, clusterName: clusterName)
+                        AIInsightsPanel(scope: .nonCompliance, clusterName: clusterName)
                             .listRowInsets(EdgeInsets())
                     }
                 }
@@ -3687,7 +5212,7 @@ private struct VulnerabilitiesListView: View {
             List {
                 if !loading, response != nil {
                     Section {
-                        AIInsightsPanel(scope: .catalystCenter, clusterName: clusterName)
+                        AIInsightsPanel(scope: .vulnerabilities, clusterName: clusterName)
                             .listRowInsets(EdgeInsets())
                     }
                 }
@@ -3749,9 +5274,574 @@ private func formatEpoch(_ value: Int64?) -> String {
     return formatter.string(from: dt)
 }
 
+private struct AIActionPlaybook: Identifiable {
+    let id: String
+    let title: String
+    let detail: String
+    let urgency: String
+    let effort: String
+    let risk: String
+    let commands: [String]
+}
+
+private extension InsightScope {
+    var aiDisplayTitle: String {
+        switch self {
+        case .catalystCenter:
+            return "Network Summary"
+        case .devices, .merakiDevices:
+            return "Device Analysis"
+        case .clients, .merakiClients:
+            return "Client Analysis"
+        case .issues, .merakiAlerts:
+            return "Issue Analysis"
+        case .assurance:
+            return "Assurance Analysis"
+        case .nonCompliance:
+            return "Compliance Analysis"
+        case .vulnerabilities:
+            return "Vulnerability Analysis"
+        case .merakiOrganization:
+            return "Organization Summary"
+        case .merakiSettings:
+            return "Connectivity Analysis"
+        }
+    }
+}
+
+private struct StandaloneAIInsightsDetailView: View {
+    let scope: InsightScope
+    var clusterName: String? = nil
+    var organizationName: String? = nil
+    var initialInsights: MCPInsights? = nil
+
+    var body: some View {
+        AIInsightsDetailWorkspaceView(
+            scope: scope,
+            clusterName: clusterName,
+            organizationName: organizationName,
+            initialInsights: initialInsights
+        )
+        .navigationTitle("AI Insights")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AIInsightsDetailWorkspaceView: View {
+    let scope: InsightScope
+    var clusterCard: ClusterCard? = nil
+    var clusterName: String? = nil
+    var organization: MerakiOrganization? = nil
+    var organizationName: String? = nil
+    var initialInsights: MCPInsights? = nil
+    var initialMerakiSummary: MerakiOrganizationSummary? = nil
+    var loadProgress: LoadProgressState? = nil
+    var externalErrorMessage: String? = nil
+
+    @State private var insights: MCPInsights?
+    @State private var clusterSummary: ClusterSummaryResponse?
+    @State private var merakiSummary: MerakiOrganizationSummary?
+    @State private var loading = false
+    @State private var loadAttempted = false
+    @State private var localErrorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let loadProgress {
+                    LoadProgressHeader(progress: loadProgress)
+                }
+
+                if let errorMessage = effectiveErrorMessage, insights == nil {
+                    InlineErrorCard(title: "AI context is partially delayed", message: errorMessage)
+                }
+
+                if let insights {
+                    heroCard(for: insights)
+
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("AI Summary")
+                                .font(.headline)
+                            Text(plainEnglishSummary(for: insights))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("AI Recommendation")
+                                .font(.headline)
+                            Text(plainEnglishRecommendationTitle(for: insights))
+                                .font(.title3)
+                                .fontWeight(.semibold)
+                            Text(plainEnglishRecommendationDetail(for: insights))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                            Divider()
+                            Text("Supporting Evidence")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                            ForEach(supportingEvidence(for: insights), id: \.self) { evidence in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text("•")
+                                    Text(evidence)
+                                        .foregroundColor(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                    }
+
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("How To Fix The Issue")
+                                .font(.headline)
+                            ForEach(actionPlaybooks(for: insights)) { playbook in
+                                AIActionPlaybookCard(playbook: playbook)
+                            }
+                        }
+                    }
+                } else if loading || !loadAttempted {
+                    GroupBox {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Building AI insights for \(contextName)...")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("No AI insight detail available yet")
+                                .font(.headline)
+                            Text("The current telemetry did not return enough structured context to expand this analysis.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding()
+        }
+        .task(id: taskKey) {
+            await load()
+        }
+    }
+
+    private var resolvedClusterName: String? {
+        clusterName ?? clusterCard?.name
+    }
+
+    private var resolvedOrganization: MerakiOrganization? {
+        if let organization {
+            return organization
+        }
+        guard let organizationName, !organizationName.isEmpty else { return nil }
+        return MerakiOrganization(name: organizationName, description: nil, enabled: true)
+    }
+
+    private var contextName: String {
+        resolvedClusterName ?? resolvedOrganization?.name ?? "the current network"
+    }
+
+    private var taskKey: String {
+        "\(scope.aiDisplayTitle)-\(resolvedClusterName ?? "")-\(resolvedOrganization?.name ?? "")"
+    }
+
+    private var effectiveErrorMessage: String? {
+        localErrorMessage ?? externalErrorMessage
+    }
+
+    @ViewBuilder
+    private func heroCard(for insights: MCPInsights) -> some View {
+        let confidence = confidenceScore(for: insights)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("AI Powered - Root Cause Analysis")
+                            .font(.headline)
+                        Text(contextName)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("\(confidence)%")
+                            .font(.title)
+                            .fontWeight(.bold)
+                            .foregroundColor(Color.orange)
+                        Text(confidenceLabel(for: confidence))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                if let source = insights.source, !source.isEmpty {
+                    Text(source)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Text("Using Claude AI + Catalyst Center MCP Data Correlation")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func confidenceScore(for insights: MCPInsights) -> Int {
+        let text = "\(insights.headline) \(insights.topFindings.joined(separator: " ")) \(insights.recommendedActions.joined(separator: " "))".lowercased()
+        var score = 68
+        if !insights.keyMetrics.isEmpty { score += 6 }
+        if insights.topFindings.count >= 2 { score += 6 }
+        if insights.recommendedActions.count >= 2 { score += 5 }
+        if text.contains("critical") || text.contains("p1") || text.contains("immediate") { score += 6 }
+        if text.contains("likely") || text.contains("suggest") || text.contains("correlat") { score += 4 }
+        if scope == .catalystCenter || scope == .merakiOrganization { score += 3 }
+        return min(max(score, 55), 95)
+    }
+
+    private func confidenceLabel(for value: Int) -> String {
+        switch value {
+        case 85...:
+            return "HIGH CONFIDENCE"
+        case 70...84:
+            return "GOOD CONFIDENCE"
+        default:
+            return "MEDIUM CONFIDENCE"
+        }
+    }
+
+    private func plainEnglishSummary(for insights: MCPInsights) -> String {
+        let headline = insights.headline
+            .replacingOccurrences(of: "Gateway insights across issues, vulnerabilities, and assurance.", with: "There is a network issue that needs attention.")
+            .replacingOccurrences(of: "Catalyst Center summary across issues, vulnerabilities, and assurance.", with: "There is a network issue that needs attention.")
+            .replacingOccurrences(of: "Meraki organization summary for \(contextName).", with: "There is an issue affecting this organization.")
+
+        let evidence = supportingEvidence(for: insights).prefix(2).joined(separator: " ")
+        let combined = [headline, evidence]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        if !combined.isEmpty {
+            return simplifyEnglish(combined)
+        }
+
+        return "AI found a likely issue in this network and recommends checking the affected area before making changes."
+    }
+
+    private func plainEnglishRecommendationTitle(for insights: MCPInsights) -> String {
+        let firstAction = insights.recommendedActions.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !firstAction.isEmpty {
+            return simplifyEnglish(firstAction)
+        }
+        return "Start with the most likely problem area"
+    }
+
+    private func plainEnglishRecommendationDetail(for insights: MCPInsights) -> String {
+        let remainingActions = Array(insights.recommendedActions.dropFirst().prefix(2))
+        let detail = remainingActions.joined(separator: " ")
+        if !detail.isEmpty {
+            return simplifyEnglish(detail)
+        }
+        return "Check the affected device or service first, confirm what changed, and verify things are healthy again after the fix."
+    }
+
+    private func supportingEvidence(for insights: MCPInsights) -> [String] {
+        let findings = insights.topFindings.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !findings.isEmpty {
+            return Array(findings.prefix(4))
+        }
+
+        let metrics = insights.keyMetrics.map { "\($0.label): \($0.value)" }
+        if !metrics.isEmpty {
+            return Array(metrics.prefix(4))
+        }
+
+        return ["AI guidance is using the currently available telemetry snapshot for \(contextName)."]
+    }
+
+    private func actionPlaybooks(for insights: MCPInsights) -> [AIActionPlaybook] {
+        let actions = insights.recommendedActions.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let actionList = actions.isEmpty ? ["Review the current telemetry, validate the root cause hypothesis, and confirm whether the issue is expanding or clearing."] : actions
+
+        return Array(actionList.prefix(3).enumerated()).map { index, action in
+            let commands = commandSuggestions(for: insights, action: action)
+            return AIActionPlaybook(
+                id: "\(scope.aiDisplayTitle)-\(index)",
+                title: "Action \(index + 1)",
+                detail: action,
+                urgency: index == 0 ? "CRITICAL" : (index == 1 ? "HIGH" : "MEDIUM"),
+                effort: index == 0 ? "10-20 minutes" : (index == 1 ? "20-30 minutes" : "30-45 minutes"),
+                risk: index == 0 ? "Low" : (index == 1 ? "Medium" : "Medium"),
+                commands: commands
+            )
+        }
+    }
+
+    private func commandSuggestions(for insights: MCPInsights, action: String) -> [String] {
+        let actionText = action.lowercased()
+        let fallbackText = "\(insights.headline) \(insights.topFindings.joined(separator: " "))".lowercased()
+
+        if actionText.contains("aaa server") || actionText.contains("radius server") || actionText.contains("authentication server") {
+            return [
+                "ping <aaa-server-ip>",
+                "show aaa servers",
+                "show logging | include AAA|RADIUS|TACACS"
+            ]
+        }
+
+        if actionText.contains("bgp") || actionText.contains("lisp") || actionText.contains("transit") || actionText.contains("border") {
+            return [
+                "show bgp summary",
+                "show lisp session",
+                "show ip route <peer-or-transit-subnet>"
+            ]
+        }
+
+        if actionText.contains("power supply") || actionText.contains("hardware") || actionText.contains("fan") || actionText.contains("environment") {
+            return [
+                "show environment all",
+                "show power inline",
+                "show logging | include POWER|FAN|TEMP|ENV"
+            ]
+        }
+
+        if actionText.contains("memory") || actionText.contains("cpu") || actionText.contains("process") {
+            return [
+                "show processes cpu sorted",
+                "show processes memory sorted",
+                "show logging | include CPU|MEMORY|CRASH"
+            ]
+        }
+
+        if actionText.contains("dhcp") || actionText.contains("scope") || actionText.contains("lease") || actionText.contains("ip address") {
+            return [
+                "show ip dhcp binding",
+                "show ip dhcp pool",
+                "show ip arp"
+            ]
+        }
+
+        if actionText.contains("wireless") || actionText.contains("ssid") || actionText.contains("wlan") {
+            return [
+                "show wireless summary",
+                "show ap summary",
+                "show wireless client summary"
+            ]
+        }
+
+        if actionText.contains("client") && !actionText.contains("dhcp") {
+            return [
+                "show client summary",
+                "show wireless client summary",
+                "show logging | include CLIENT|AUTH"
+            ]
+        }
+
+        if actionText.contains("reachability") || actionText.contains("connectivity") || actionText.contains("packet loss") || actionText.contains("latency") {
+            return [
+                "ping <target-ip>",
+                "traceroute <target-ip>",
+                "show ip route"
+            ]
+        }
+
+        if actionText.contains("interface") || actionText.contains("port") || actionText.contains("link") {
+            return [
+                "show ip interface brief",
+                "show interface status",
+                "show logging | include LINK|LINEPROTO|ERR"
+            ]
+        }
+
+        if actionText.contains("auth") || actionText.contains("radius") || actionText.contains("aaa") {
+            return [
+                "show aaa servers",
+                "show authentication sessions",
+                "show logging | include RADIUS|DOT1X|AUTH"
+            ]
+        }
+
+        if fallbackText.contains("dhcp") && (actionText.contains("server") || actionText.contains("scope") || actionText.contains("client")) {
+            return [
+                "show ip dhcp binding",
+                "show ip dhcp pool",
+                "show ip arp"
+            ]
+        }
+
+        return []
+    }
+
+    private func aiMetricText(_ value: Int?) -> String {
+        guard let value else { return "--" }
+        return "\(value)"
+    }
+
+    private func aiPercentageText(_ value: Double?) -> String {
+        guard let value else { return "--" }
+        return "\(Int(value.rounded()))%"
+    }
+
+    private func simplifyEnglish(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "telemetry", with: "network data")
+            .replacingOccurrences(of: "blast radius", with: "impact")
+            .replacingOccurrences(of: "validate", with: "check")
+            .replacingOccurrences(of: "remediation", with: "fix")
+            .replacingOccurrences(of: "uplink", with: "connection")
+            .replacingOccurrences(of: "degraded", with: "not healthy")
+            .replacingOccurrences(of: "assurance", with: "health")
+            .replacingOccurrences(of: "configuration-driven", with: "caused by a setting change")
+            .replacingOccurrences(of: "transport-related", with: "caused by a network path issue")
+            .replacingOccurrences(of: "software-related", with: "caused by software behavior")
+    }
+
+    private var overviewMetrics: [MCPInsightMetric] {
+        if let clusterSummary {
+            let totalIssues =
+                (clusterSummary.issueCounts?.p1 ?? 0) +
+                (clusterSummary.issueCounts?.p2 ?? 0) +
+                (clusterSummary.issueCounts?.p3 ?? 0) +
+                (clusterSummary.issueCounts?.p4 ?? 0)
+
+            return [
+                MCPInsightMetric(id: "issues", label: "Open Issues", value: "\(totalIssues)"),
+                MCPInsightMetric(id: "vulnerabilities", label: "Vulnerabilities", value: aiMetricText(clusterSummary.vulnerabilityCount)),
+                MCPInsightMetric(id: "non_compliance", label: "Non-Compliance", value: aiMetricText(clusterSummary.nonComplianceCount)),
+                MCPInsightMetric(id: "device_health", label: "Device Health", value: aiPercentageText(clusterSummary.assuranceSummary?.deviceHealthPercent)),
+                MCPInsightMetric(id: "service_health", label: "Services Health", value: aiPercentageText(clusterSummary.networkSummary?.uptimePercent)),
+            ]
+        }
+
+        if let merakiSummary = merakiSummary ?? initialMerakiSummary {
+            return [
+                MCPInsightMetric(id: "devices", label: "Devices", value: "\(merakiSummary.deviceCount)"),
+                MCPInsightMetric(id: "networks", label: "Networks", value: "\(merakiSummary.networkCount)"),
+                MCPInsightMetric(id: "clients", label: "Clients", value: "\(merakiSummary.clientOverview.totalClients)"),
+                MCPInsightMetric(id: "alerts", label: "Alerts", value: "\(merakiSummary.issueCount)"),
+                MCPInsightMetric(id: "device_health", label: "Device Health", value: aiPercentageText(merakiSummary.deviceHealthPercent)),
+            ]
+        }
+
+        if let clusterCard {
+            return [
+                MCPInsightMetric(id: "sites", label: "Sites", value: aiMetricText(clusterCard.siteCount)),
+                MCPInsightMetric(id: "devices", label: "Devices", value: aiMetricText(clusterCard.deviceCount)),
+                MCPInsightMetric(id: "card_health", label: "Services Health", value: aiPercentageText(clusterCard.servicesHealthPercent)),
+                MCPInsightMetric(id: "card_version", label: "Version", value: clusterCard.clusterVersion ?? "-"),
+            ]
+        }
+
+        return []
+    }
+
+    private func synthesizedInsights() -> MCPInsights? {
+        let metrics = overviewMetrics
+        guard !metrics.isEmpty else { return nil }
+
+        let findings: [String]
+        let actions: [String]
+
+        if let clusterSummary {
+            let totalIssues = (clusterSummary.issueCounts?.p1 ?? 0) + (clusterSummary.issueCounts?.p2 ?? 0) + (clusterSummary.issueCounts?.p3 ?? 0) + (clusterSummary.issueCounts?.p4 ?? 0)
+            findings = [
+                "\(contextName) currently shows \(totalIssues) open issue(s) across assurance and operations telemetry.",
+                "Service health is \(aiPercentageText(clusterSummary.networkSummary?.uptimePercent)) with \(aiMetricText(clusterSummary.vulnerabilityCount)) vulnerability signal(s).",
+                "The AI recommendation is to isolate the highest-impact issue first, validate root cause, and then verify stability after remediation."
+            ]
+            actions = [
+                "Review the highest-priority alert or degraded service signal first and confirm the blast radius.",
+                "Validate the suspected root cause on the impacted device, interface, client path, or policy domain before making changes.",
+                "Apply the fix, then confirm the issue count and health metrics improve on the next telemetry refresh."
+            ]
+        } else if let merakiSummary = merakiSummary ?? initialMerakiSummary {
+            findings = [
+                "\(contextName) is monitoring \(merakiSummary.deviceCount) device(s), \(merakiSummary.networkCount) network(s), and \(merakiSummary.issueCount) active alert(s).",
+                "Device health is \(aiPercentageText(merakiSummary.deviceHealthPercent)) with \(merakiSummary.complianceSignalCount) signal(s) needing attention.",
+                "The AI recommendation is to work through the most affected devices or uplinks first, then confirm client experience normalizes."
+            ]
+            actions = [
+                "Inspect the devices or uplinks that are offline, alerting, or dormant.",
+                "Validate network reachability, interface status, and recent changes before remediation.",
+                "Recheck alerts and device health after the fix to confirm the condition is cleared."
+            ]
+        } else {
+            findings = [
+                "\(contextName) has enough summary telemetry to produce a baseline AI analysis.",
+                "The most likely next step is to inspect the highest-impact alert or degraded health signal first."
+            ]
+            actions = [
+                "Review the highest severity issue first.",
+                "Validate the suspected root cause against live telemetry.",
+                "Confirm service recovery after remediation."
+            ]
+        }
+
+        return MCPInsights(
+            headline: "AI Powered - Root Cause Analysis",
+            keyMetrics: metrics,
+            topFindings: findings,
+            recommendedActions: actions,
+            source: "local-ai-fallback"
+        )
+    }
+
+    private func load() async {
+        loading = true
+        insights = insights ?? initialInsights
+        localErrorMessage = nil
+        if merakiSummary == nil, let initialMerakiSummary {
+            merakiSummary = initialMerakiSummary
+        }
+
+        do {
+            let refreshedInsights = try await APIClient.shared.fetchInsights(
+                scope: scope,
+                clusterName: resolvedClusterName,
+                organizationName: resolvedOrganization?.name
+            )
+            if let refreshedInsights {
+                insights = refreshedInsights
+            }
+        } catch {
+            if insights == nil {
+                localErrorMessage = error.localizedDescription
+            }
+        }
+
+        if let resolvedClusterName {
+            clusterSummary = try? await APIClient.shared.fetchClusterSummary(resolvedClusterName)
+        }
+
+        if merakiSummary == nil, let resolvedOrganization {
+            merakiSummary = try? await APIClient.shared.fetchMerakiSummary(for: resolvedOrganization)
+        }
+
+        if insights == nil {
+            insights = synthesizedInsights()
+        }
+
+        loadAttempted = true
+        loading = false
+    }
+}
+
 private struct AIInsightsPanel: View {
     let scope: InsightScope
     var clusterName: String? = nil
+    var organizationName: String? = nil
+    var onViewMore: ((MCPInsights) -> Void)? = nil
 
     @State private var insights: MCPInsights?
     @State private var loadAttempted = false
@@ -3772,50 +5862,56 @@ private struct AIInsightsPanel: View {
                             }
                         }
 
-                        Text(insights.headline)
-                            .font(.subheadline)
-
-                        if !insights.keyMetrics.isEmpty {
-                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                                ForEach(insights.keyMetrics) { metric in
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(metric.value)
-                                            .font(.headline)
-                                            .foregroundColor(.blue)
-                                        Text(metric.label)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
+                        if !insights.summaryText.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("AI Summary")
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                Text(insights.summaryText)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(3)
+                                    .truncationMode(.tail)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(8)
-                                    .background(Color(.secondarySystemBackground))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                }
                             }
                         }
 
-                        if !insights.topFindings.isEmpty {
+                        if !insights.recommendationsText.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Top Findings")
+                                Text("AI Recommendations")
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
-                                ForEach(insights.topFindings, id: \.self) { finding in
-                                    Text("• \(finding)")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
+                                Text(insights.recommendationsText)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(3)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
 
-                        if !insights.recommendedActions.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Recommended Actions")
-                                    .font(.subheadline)
-                                    .fontWeight(.semibold)
-                                ForEach(insights.recommendedActions, id: \.self) { action in
-                                    Text("• \(action)")
+                        HStack {
+                            Spacer()
+                            if let onViewMore {
+                                Button("View More") {
+                                    onViewMore(insights)
+                                }
+                                .font(.caption)
+                                .fontWeight(.semibold)
+                                .foregroundColor(.blue)
+                            } else {
+                                NavigationLink {
+                                    StandaloneAIInsightsDetailView(
+                                        scope: scope,
+                                        clusterName: clusterName,
+                                        organizationName: organizationName,
+                                        initialInsights: insights
+                                    )
+                                } label: {
+                                    Text("View More")
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(.blue)
                                 }
                             }
                         }
@@ -3840,11 +5936,100 @@ private struct AIInsightsPanel: View {
 
     private func load() async {
         do {
-            insights = try await APIClient.shared.fetchInsights(scope: scope, clusterName: clusterName)
+            insights = try await APIClient.shared.fetchInsights(
+                scope: scope,
+                clusterName: clusterName,
+                organizationName: organizationName
+            )
         } catch {
             insights = nil
         }
         loadAttempted = true
+    }
+}
+
+private struct AIInsightMetricTile: View {
+    let metric: MCPInsightMetric
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(metric.label)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Text(metric.value)
+                .font(.headline)
+                .foregroundColor(.primary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct AIActionPlaybookCard: View {
+    let playbook: AIActionPlaybook
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(playbook.title)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                Spacer()
+                Text(playbook.urgency)
+                    .font(.caption2)
+                    .fontWeight(.bold)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(urgencyColor.opacity(0.15))
+                    .foregroundColor(urgencyColor)
+                    .clipShape(Capsule())
+            }
+
+            Text(playbook.detail)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+
+            HStack(spacing: 12) {
+                Label(playbook.effort, systemImage: "clock")
+                Label("Risk: \(playbook.risk)", systemImage: "exclamationmark.triangle")
+            }
+            .font(.caption)
+            .foregroundColor(.secondary)
+
+            if !playbook.commands.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("CLI Commands")
+                        .font(.caption)
+                        .fontWeight(.semibold)
+                    Text(playbook.commands.joined(separator: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color.black.opacity(0.82))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var urgencyColor: Color {
+        switch playbook.urgency {
+        case "CRITICAL":
+            return .red
+        case "HIGH":
+            return .orange
+        default:
+            return .blue
+        }
     }
 }
 
@@ -3868,51 +6053,31 @@ private struct AlertAIInsightsPanel: View {
                             }
                         }
 
-                        Text(insights.headline)
-                            .font(.subheadline)
-
-                        if !insights.keyMetrics.isEmpty {
-                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                                ForEach(insights.keyMetrics) { metric in
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(metric.value)
-                                            .font(.headline)
-                                            .foregroundColor(.blue)
-                                        Text(metric.label)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
+                        if !insights.summaryText.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("AI Summary")
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                                Text(insights.summaryText)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(3)
+                                    .truncationMode(.tail)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(8)
-                                    .background(Color(.secondarySystemBackground))
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                }
                             }
                         }
 
-                        if !insights.topFindings.isEmpty {
+                        if !insights.recommendationsText.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Diagnosis")
+                                Text("AI Recommendations")
                                     .font(.subheadline)
                                     .fontWeight(.semibold)
-                                ForEach(insights.topFindings, id: \.self) { finding in
-                                    Text("• \(finding)")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                        }
-
-                        if !insights.recommendedActions.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("How To Fix")
-                                    .font(.subheadline)
-                                    .fontWeight(.semibold)
-                                ForEach(insights.recommendedActions, id: \.self) { action in
-                                    Text("• \(action)")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
+                                Text(insights.recommendationsText)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(3)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
@@ -4195,4 +6360,188 @@ private struct PriorityCard: View {
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
+}
+
+private struct MerakiDeviceRowCard: View {
+    let device: MerakiDeviceStatusRow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(device.name)
+                        .font(.headline)
+                    Text("\(device.model) • \(device.networkName)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                MerakiStatusPill(text: device.status, color: merakiStatusColor(device.status))
+            }
+
+            HStack {
+                MetricCell(label: "Product", value: device.productType.capitalized)
+                MetricCell(label: "LAN IP", value: device.lanIp ?? "-")
+            }
+
+            HStack {
+                MetricCell(label: "Serial", value: device.serial)
+                MetricCell(label: "Gateway", value: device.gateway ?? "-")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct MerakiUsageDeviceRowCard: View {
+    let device: MerakiUsageDeviceRow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(device.name)
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                    Text("\(device.networkName) • \(device.model)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Text(formatMerakiUsage(device.usageTotal))
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundColor(.blue)
+            }
+
+            HStack {
+                MetricCell(label: "Clients", value: "\(device.clientCount)")
+                MetricCell(label: "Usage Share", value: device.usagePercent.map { "\(Int($0))%" } ?? "--")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct MerakiAlertRowCard: View {
+    let alert: MerakiAlertItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(alert.title)
+                        .font(.headline)
+                    Text(alert.detail)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                MerakiStatusPill(text: alert.severity, color: merakiSeverityColor(alert.severity))
+            }
+
+            HStack {
+                MetricCell(label: "State", value: alert.status)
+                MetricCell(label: "Last Seen", value: alert.timestamp)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct MerakiEmptyStateCard: View {
+    let title: String
+    let message: String
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.headline)
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct ClientMetricCard: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value)
+                .font(.title3)
+                .fontWeight(.semibold)
+                .foregroundColor(.blue)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct MerakiStatusPill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text.capitalized)
+            .font(.caption2)
+            .fontWeight(.semibold)
+            .foregroundColor(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(color.opacity(0.12))
+            .clipShape(Capsule())
+    }
+}
+
+private func merakiStatusColor(_ status: String) -> Color {
+    switch status.lowercased() {
+    case "online", "active", "ready":
+        return .green
+    case "alerting", "warning":
+        return .orange
+    case "offline", "failed":
+        return .red
+    case "dormant":
+        return .yellow
+    default:
+        return .secondary
+    }
+}
+
+private func merakiSeverityColor(_ severity: String) -> Color {
+    switch severity.lowercased() {
+    case "high", "critical":
+        return .red
+    case "medium":
+        return .orange
+    default:
+        return .blue
+    }
+}
+
+private func formatMerakiUsage(_ value: Double) -> String {
+    if value >= 1024 {
+        return String(format: "%.1f GB", value / 1024)
+    }
+    if value > 0 {
+        return String(format: "%.1f MB", value)
+    }
+    return "0 MB"
 }

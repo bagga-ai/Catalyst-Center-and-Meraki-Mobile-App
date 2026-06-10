@@ -1,28 +1,35 @@
 # Catalyst Center and Meraki Mobile App
 
-This folder is a shareable Xcode-only copy of the app.
+This repository contains the Xcode iPhone app only.
 
-## What is included
+## Included
 
 - `CatalystCenterApp/`
 - `CatalystCenterAppTests/`
 - `CatalystCenterAppUITests/`
 - `CatalystCenterAppCLUS.xcodeproj/`
 
+## What the app does
+
+The app is a SwiftUI mobile dashboard for Cisco Catalyst Center and Meraki environments.
+It connects to a gateway API, discovers available platforms, requests operational data, and presents that data in mobile-friendly screens.
+
 ## Before you run it
 
-This app requires your own backend gateway and your own API key.
+You must provide your own gateway and your own API key.
 
-Replace the placeholder values in the Xcode scheme with values for your environment:
+Set these values in Xcode under:
+
+`Product` -> `Scheme` -> `Edit Scheme` -> `Run` -> `Environment Variables`
+
+Required variables:
 
 - `CATALYST_API_BASE_URL=https://your-gateway.example.com:3040`
 - `CATALYST_API_KEY=replace-with-your-own-api-key`
 
-Open the project in Xcode, then go to:
+## Expected gateway behavior
 
-`Product` -> `Scheme` -> `Edit Scheme` -> `Run` -> `Environment Variables`
-
-You should create or connect your own gateway that exposes the endpoints expected by the app, including:
+Your gateway should expose endpoints used by the app, including:
 
 - `GET /api/v1/health`
 - `GET /api/v1/platforms`
@@ -30,14 +37,14 @@ You should create or connect your own gateway that exposes the endpoints expecte
 
 ## Notes
 
-- The placeholder host and key in this shared copy are not real.
-- The app will not load data until you point it to your own reachable gateway and provide your own valid API key.
-- If your gateway uses a self-signed certificate, review the development-only SSL trust handling in `CatalystCenterApp/ContentView.swift` before using it.
+- The host and API key values in this repo are placeholders only.
+- The app will not load live data until you point it to a real reachable gateway and provide a valid API key.
+- If your gateway uses a self-signed certificate, review the development trust logic in `CatalystCenterApp/ContentView.swift` before use.
 
 ## Run
 
 1. Open `CatalystCenterAppCLUS.xcodeproj` in Xcode.
 2. Choose the `CatalystCenterAppCLUS` scheme.
-3. Set your own gateway URL and API key in the scheme environment variables.
+3. Set your gateway URL and API key in the scheme environment variables.
 4. Run on an iPhone simulator or device.
 
